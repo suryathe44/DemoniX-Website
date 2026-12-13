@@ -158,7 +158,10 @@
             <div class="tab-bar">
               <button class="tab-btn is-active" type="button" data-portal-tab="keys">API Keys</button>
               <button class="tab-btn" type="button" data-portal-tab="billing">Billing &amp; Invoices</button>
-              <button class="tab-btn" type="button" data-portal-tab="support">Support Requests</button>
+              <button class="tab-btn" type="button" data-portal-tab="subscription">Subscription</button>
+              <button class="tab-btn" type="button" data-portal-tab="account">Account</button>
+              <button class="tab-btn" type="button" data-portal-tab="security">Security</button>
+              <button class="tab-btn" type="button" data-portal-tab="support">Support</button>
             </div>
 
             <!-- API Keys Tab -->
@@ -211,25 +214,112 @@
                       <th>Status</th>
                       <th>Period</th>
                       <th>Issued</th>
+                      <th>PDF</th>
                     </tr>
                   </thead>
                   <tbody id="invoices-tbody"></tbody>
                 </table>
               </div>
-              <h3>Payment Attempts</h3>
+              <h3 class="mt-3">Payment Transactions</h3>
               <div class="table-wrap mt-2">
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th>Order ID</th>
-                      <th>Plan</th>
+                      <th>Transaction</th>
+                      <th>Provider</th>
                       <th>Amount</th>
                       <th>Status</th>
-                      <th>Refund</th>
                       <th>Date</th>
+                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody id="payments-tbody"></tbody>
+                </table>
+              </div>
+              <h3 class="mt-3">Refunds</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Refund ID</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                      <th>Reason</th>
+                      <th>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody id="refunds-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Subscription Tab -->
+            <div id="tab-subscription" class="glass-panel" hidden>
+              <h3>Manage Subscription (Upgrade / Downgrade)</h3>
+              <p class="text-sm mt-1">Changes calculate proration based on remaining days in your billing period.</p>
+              <form id="form-change-plan" class="saas-form-grid mt-2 align-end max-w-560">
+                <div class="saas-field">
+                  <label for="change-plan-select">Target Plan</label>
+                  <select id="change-plan-select">
+                    <option value="developer">Developer</option>
+                    <option value="startup-team">Startup Team</option>
+                    <option value="business">Business</option>
+                  </select>
+                </div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Apply Plan Change</span><span class="btn-badge">→</span></button>
+              </form>
+            </div>
+
+            <!-- Account Tab -->
+            <div id="tab-account" class="glass-panel" hidden>
+              <h3>Account &amp; Billing Profile</h3>
+              <form id="form-profile" class="saas-form mt-2 max-w-640">
+                <div class="saas-form-grid">
+                  <div class="saas-field"><label for="prof-name">Name</label><input id="prof-name" type="text" required></div>
+                  <div class="saas-field"><label for="prof-company">Company</label><input id="prof-company" type="text"></div>
+                </div>
+                <div class="saas-form-grid">
+                  <div class="saas-field">
+                    <label for="prof-country">Country Code</label>
+                    <select id="prof-country">
+                      <option value="IN">IN (India)</option>
+                      <option value="US">US (United States)</option>
+                      <option value="GB">GB (United Kingdom)</option>
+                      <option value="EU">EU (European Union)</option>
+                    </select>
+                  </div>
+                  <div class="saas-field">
+                    <label for="prof-currency">Preferred Currency</label>
+                    <select id="prof-currency">
+                      <option value="INR">INR (₹)</option>
+                      <option value="USD">USD ($)</option>
+                      <option value="EUR">EUR (€)</option>
+                      <option value="GBP">GBP (£)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="saas-form-grid">
+                  <div class="saas-field"><label for="prof-address">Billing Address</label><input id="prof-address" type="text"></div>
+                  <div class="saas-field"><label for="prof-tax">Tax ID (optional)</label><input id="prof-tax" type="text"></div>
+                </div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Save Profile</span><span class="btn-badge">✓</span></button>
+              </form>
+            </div>
+
+            <!-- Security Tab -->
+            <div id="tab-security" class="glass-panel" hidden>
+              <h3>Active Sessions</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Session ID</th><th>IP Address</th><th>Expires</th><th>Created</th></tr></thead>
+                  <tbody id="sessions-tbody"></tbody>
+                </table>
+              </div>
+              <h3 class="mt-3">Subscription &amp; Billing Events</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>From</th><th>To</th><th>Reason</th><th>Date</th></tr></thead>
+                  <tbody id="sub-events-tbody"></tbody>
                 </table>
               </div>
             </div>

@@ -22,26 +22,34 @@ const {
   registerUser,
   requestPasswordReset,
   resetPassword,
+  updateCustomerProfile,
   verifyEmailToken
 } = require("./src/auth");
 const { createApiKey, revokeApiKey, rotateApiKey, verifyApiKeyAndCheckQuota } = require("./src/keys");
 const {
   activateSubscriptionFromVerifiedPayment,
+  calculatePlanPrice,
   cancelSubscription,
+  capturePayPalOrder,
+  changeSubscriptionPlan,
   createCheckoutOrder,
-  handleFailedPayment,
-  handleRefundEvent,
-  verifyCheckoutSignature,
-  verifyWebhookSignature
+  defaultAdapters,
+  processWebhookEvent,
+  processAdminRefund,
+  requestRefund
 } = require("./src/billing");
 const {
   createChangelogEntry,
+  createCoupon,
   createEnterpriseLead,
   getAdminOverview,
   setUserStatus,
+  toggleCurrency,
+  togglePaymentProvider,
   updatePlan,
   updateSupportRequestStatus
 } = require("./src/admin");
+const { renderInvoicePdf } = require("./src/invoices");
 
 const port = process.env.PORT || 5175;
 
@@ -84,6 +92,7 @@ const securityHeaders = Object.freeze({
 
 function createApp(options = {}) {
   const db = createDatabase(options.dbPath);
+  const adapters = options.adapters || defaultAdapters;
   const authLimiter = new SlidingWindowRateLimiter(60_000, 30);
   const apiLimiter = new SlidingWindowRateLimiter(60_000, 120);
 
@@ -123,7 +132,6 @@ function createApp(options = {}) {
     const ip = getClientIp(request);
 
     try {
-      // API Routes
       if (pathname.startsWith("/api/")) {
         const isAuthRoute = pathname.startsWith("/api/auth/");
         const limiter = isAuthRoute ? authLimiter : apiLimiter;
@@ -132,16 +140,39 @@ function createApp(options = {}) {
           return;
         }
 
-        // Public endpoints
         if (pathname === "/api/health" && request.method === "GET") {
-          sendJson(response, 200, { status: "ok", service: "demonix-archoncorex-saas" });
+          sendJson(response, 200, { status: "ok", service: "demonix-unified-billing-saas" });
           return;
         }
 
         if (pathname === "/api/plans" && request.method === "GET") {
           const plans = db.prepare("SELECT * FROM plans WHERE is_active = 1 ORDER BY sort_order ASC").all()
-            .map((p) => ({ ...p, features: JSON.parse(p.features_json || "[]") }));
-          sendJson(response, 200, { plans });
+            .map((p) => ({
+              ...p,
+              features: JSON.parse(p.features_json || "[]"),
+              currency_prices: JSON.parse(p.currency_prices_json || "{}")
+            }));
+          const currencies = db.prepare("SELECT * FROM currencies WHERE is_active = 1 ORDER BY code ASC").all();
+          const providers = db.prepare("SELECT id, name, is_enabled, mode, account_verified, supported_currencies_json FROM payment_providers").all()
+            .map((pr) => ({ ...pr, supported_currencies: JSON.parse(pr.supported_currencies_json || "[]") }));
+          sendJson(response, 200, { plans, currencies, providers });
+          return;
+        }
+
+        if (pathname === "/api/billing/preview" && request.method === "POST") {
+          const { data } = await readJsonBody(request);
+          const plan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(String(data.planSlug || ""));
+          if (!plan) {
+            sendJson(response, 404, { error: "Plan not found." });
+            return;
+          }
+          const preview = calculatePlanPrice(db, {
+            plan,
+            billingCycle: data.billingCycle || "monthly",
+            currency: data.currency || "INR",
+            couponCode: data.couponCode || ""
+          });
+          sendJson(response, preview.error ? (preview.status || 400) : 200, preview);
           return;
         }
 
@@ -161,7 +192,7 @@ function createApp(options = {}) {
           return;
         }
 
-        // Authentication endpoints
+        // Auth routes
         if (pathname === "/api/auth/register" && request.method === "POST") {
           const { data } = await readJsonBody(request);
           const result = registerUser(db, data, ip);
@@ -188,12 +219,7 @@ function createApp(options = {}) {
             sendJson(response, result.status, { error: result.error });
             return;
           }
-          sendJson(
-            response,
-            200,
-            { user: result.user },
-            { "Set-Cookie": buildSessionCookie(result.session.rawToken) }
-          );
+          sendJson(response, 200, { user: result.user }, { "Set-Cookie": buildSessionCookie(result.session.rawToken) });
           return;
         }
 
@@ -215,6 +241,8 @@ function createApp(options = {}) {
               email: session.user.email,
               name: session.user.name,
               company: session.user.company,
+              country: session.user.country || "IN",
+              preferred_currency: session.user.preferred_currency || "INR",
               role: session.user.role,
               email_verified: Boolean(session.user.email_verified)
             }
@@ -250,11 +278,20 @@ function createApp(options = {}) {
           return;
         }
 
-        // Customer Portal endpoints
+        // Customer Portal routes
         if (pathname === "/api/portal/dashboard" && request.method === "GET") {
           const session = requireAuth(request, response);
           if (!session) return;
           sendJson(response, 200, getCustomerDashboard(db, session.user));
+          return;
+        }
+
+        if (pathname === "/api/portal/profile" && request.method === "PUT") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = updateCustomerProfile(db, session.user, data, ip);
+          sendJson(response, result.status, result);
           return;
         }
 
@@ -267,7 +304,28 @@ function createApp(options = {}) {
           return;
         }
 
-        // API Key endpoints
+        // Invoice PDF Download
+        const pdfMatch = pathname.match(/^\/api\/invoices\/([^/]+)\/pdf$/);
+        if (pdfMatch && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const inv = db.prepare("SELECT * FROM invoices WHERE id = ? OR invoice_number = ?").get(pdfMatch[1], pdfMatch[1]);
+          if (!inv || (session.user.role !== "admin" && inv.user_id !== session.user.id)) {
+            sendJson(response, 404, { error: "Invoice not found." });
+            return;
+          }
+          const owner = db.prepare("SELECT * FROM users WHERE id = ?").get(inv.user_id);
+          const pdfBuf = renderInvoicePdf(inv, owner || session.user);
+          response.writeHead(200, {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename="${inv.invoice_number}.pdf"`,
+            "Content-Length": pdfBuf.length
+          });
+          response.end(pdfBuf);
+          return;
+        }
+
+        // API Keys
         if (pathname === "/api/keys" && request.method === "POST") {
           const session = requireAuth(request, response);
           if (!session) return;
@@ -304,13 +362,13 @@ function createApp(options = {}) {
           return;
         }
 
-        // Billing & Checkout endpoints
+        // Unified Billing & Checkout
         if (pathname === "/api/billing/checkout" && request.method === "POST") {
           const session = requireAuth(request, response);
           if (!session) return;
           const { data } = await readJsonBody(request);
-          const result = await createCheckoutOrder(db, session.user, data, ip);
-          sendJson(response, result.status, result.error ? { error: result.error } : { checkout: result.checkout });
+          const result = await createCheckoutOrder(db, session.user, data, ip, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : { checkout: result.checkout, idempotent: Boolean(result.idempotent) });
           return;
         }
 
@@ -319,20 +377,29 @@ function createApp(options = {}) {
           if (!session) return;
           const { data } = await readJsonBody(request);
           const { orderId, paymentId, signature } = data;
-          if (!verifyCheckoutSignature({ orderId, paymentId, signature })) {
+          if (!adapters.razorpay.verifyCheckoutPayment({ providerOrderId: orderId, providerPaymentId: paymentId, signature })) {
             sendJson(response, 400, { error: "Invalid payment signature. Subscription not activated." });
             return;
           }
-          const payment = db.prepare("SELECT user_id FROM payments WHERE gateway_order_id = ?").get(String(orderId || ""));
-          if (!payment || (payment.user_id !== session.user.id && session.user.role !== "admin")) {
-            sendJson(response, 404, { error: "Payment order not found." });
+          const order = db.prepare("SELECT user_id FROM orders WHERE provider_order_id = ?").get(String(orderId || ""));
+          if (!order || (order.user_id !== session.user.id && session.user.role !== "admin")) {
+            sendJson(response, 404, { error: "Order not found." });
             return;
           }
           const result = activateSubscriptionFromVerifiedPayment(
             db,
-            { orderId, paymentId, eventType: "checkout.signature_verified", verifiedViaWebhook: false },
+            { providerOrderId: orderId, providerPaymentId: paymentId, eventType: "checkout.signature_verified", verifiedViaWebhook: false },
             ip
           );
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/billing/change-plan" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = changeSubscriptionPlan(db, session.user, data, ip);
           sendJson(response, result.status, result.error ? { error: result.error } : result);
           return;
         }
@@ -341,110 +408,52 @@ function createApp(options = {}) {
           const session = requireAuth(request, response);
           if (!session) return;
           const { data } = await readJsonBody(request);
-          const result = cancelSubscription(db, session.user, data.subscriptionId, ip);
+          const result = await cancelSubscription(db, session.user, data.subscriptionId, ip, adapters);
           sendJson(response, result.status, result.error ? { error: result.error } : result);
           return;
         }
 
-        // Signed Payment Webhooks (Razorpay & Stripe)
+        if (pathname === "/api/billing/refund-request" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = requestRefund(db, session.user, data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/billing/paypal/capture" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = await capturePayPalOrder(db, session.user, data, ip, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        // Official Raw-Body Signed Webhooks
         if (pathname === "/api/webhooks/razorpay" && request.method === "POST") {
           const rawBody = await readRawBody(request);
-          if (!verifyWebhookSignature("razorpay", rawBody, request.headers)) {
-            sendJson(response, 400, { error: "Invalid Razorpay webhook signature." });
-            return;
-          }
-          const payload = JSON.parse(rawBody || "{}");
-          const event = payload.event || "";
-          const entity = payload.payload && payload.payload.payment && payload.payload.payment.entity;
-          const refundEntity = payload.payload && payload.payload.refund && payload.payload.refund.entity;
-
-          if (event === "payment.captured" && entity) {
-            const result = activateSubscriptionFromVerifiedPayment(
-              db,
-              {
-                orderId: entity.order_id,
-                paymentId: entity.id,
-                eventType: event,
-                verifiedViaWebhook: true
-              },
-              ip
-            );
-            sendJson(response, result.status, result);
-            return;
-          }
-          if (event === "payment.failed" && entity) {
-            const result = handleFailedPayment(db, {
-              orderId: entity.order_id,
-              paymentId: entity.id,
-              reason: entity.error_description || "Payment failed",
-              eventType: event
-            });
-            sendJson(response, result.status, result);
-            return;
-          }
-          if (event.startsWith("refund.") && refundEntity) {
-            const result = handleRefundEvent(db, {
-              paymentId: refundEntity.payment_id,
-              refundStatus: event === "refund.processed" ? "processed" : "requested",
-              eventType: event
-            });
-            sendJson(response, result.status, result);
-            return;
-          }
-
-          sendJson(response, 200, { received: true, event });
+          const result = await processWebhookEvent(db, "razorpay", rawBody, request.headers, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
           return;
         }
 
         if (pathname === "/api/webhooks/stripe" && request.method === "POST") {
           const rawBody = await readRawBody(request);
-          if (!verifyWebhookSignature("stripe", rawBody, request.headers)) {
-            sendJson(response, 400, { error: "Invalid Stripe webhook signature." });
-            return;
-          }
-          const payload = JSON.parse(rawBody || "{}");
-          const event = payload.type || "";
-          const obj = payload.data && payload.data.object ? payload.data.object : {};
-
-          if ((event === "checkout.session.completed" || event === "payment_intent.succeeded") && obj.metadata && obj.metadata.order_id) {
-            const result = activateSubscriptionFromVerifiedPayment(
-              db,
-              {
-                orderId: obj.metadata.order_id,
-                paymentId: obj.id || `pi_${Date.now()}`,
-                eventType: event,
-                verifiedViaWebhook: true
-              },
-              ip
-            );
-            sendJson(response, result.status, result);
-            return;
-          }
-          if (event === "payment_intent.payment_failed" && obj.metadata && obj.metadata.order_id) {
-            const result = handleFailedPayment(db, {
-              orderId: obj.metadata.order_id,
-              paymentId: obj.id || "",
-              reason: (obj.last_payment_error && obj.last_payment_error.message) || "Payment failed",
-              eventType: event
-            });
-            sendJson(response, result.status, result);
-            return;
-          }
-          if (event === "charge.refunded" && obj.payment_intent) {
-            const result = handleRefundEvent(db, {
-              paymentId: obj.payment_intent,
-              refundStatus: "processed",
-              eventType: event
-            });
-            sendJson(response, result.status, result);
-            return;
-          }
-
-          sendJson(response, 200, { received: true, event });
+          const result = await processWebhookEvent(db, "stripe", rawBody, request.headers, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
           return;
         }
 
-        // ArchonCoreX FastAPI Backend Integration Layer
+        if (pathname === "/api/webhooks/paypal" && request.method === "POST") {
+          const rawBody = await readRawBody(request);
+          const result = await processWebhookEvent(db, "paypal", rawBody, request.headers, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        // ArchonCoreX FastAPI Integration Endpoint
         if (pathname === "/api/integration/archon/verify-key" && request.method === "POST") {
           const expectedSecret = process.env.ARCHON_INTEGRATION_SECRET || "";
           const providedSecret = String(request.headers["x-integration-secret"] || "");
@@ -479,6 +488,37 @@ function createApp(options = {}) {
             return;
           }
 
+          const provMatch = pathname.match(/^\/api\/admin\/providers\/([^/]+)$/);
+          if (provMatch && request.method === "PUT") {
+            const { data } = await readJsonBody(request);
+            const result = togglePaymentProvider(db, adminSession.user, provMatch[1], data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const curMatch = pathname.match(/^\/api\/admin\/currencies\/([^/]+)$/);
+          if (curMatch && request.method === "PUT") {
+            const { data } = await readJsonBody(request);
+            const result = toggleCurrency(db, adminSession.user, curMatch[1], data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          if (pathname === "/api/admin/coupons" && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = createCoupon(db, adminSession.user, data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const refundActionMatch = pathname.match(/^\/api\/admin\/refunds\/([^/]+)$/);
+          if (refundActionMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = await processAdminRefund(db, adminSession.user, refundActionMatch[1], data, ip, adapters);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
           const userStatusMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
           if (userStatusMatch && request.method === "POST") {
             const { data } = await readJsonBody(request);
@@ -491,17 +531,6 @@ function createApp(options = {}) {
           if (supportMatch && request.method === "PUT") {
             const { data } = await readJsonBody(request);
             const result = updateSupportRequestStatus(db, adminSession.user, supportMatch[1], data, ip);
-            sendJson(response, result.status, result.error ? { error: result.error } : result);
-            return;
-          }
-
-          const refundMatch = pathname.match(/^\/api\/admin\/payments\/([^/]+)\/refund$/);
-          if (refundMatch && request.method === "POST") {
-            const result = handleRefundEvent(db, {
-              paymentId: refundMatch[1],
-              refundStatus: "processed",
-              eventType: "admin.refund_processed"
-            });
             sendJson(response, result.status, result.error ? { error: result.error } : result);
             return;
           }
@@ -529,7 +558,6 @@ function createApp(options = {}) {
         return;
       }
 
-      // Static & Page Routes
       if (request.method !== "GET" && request.method !== "HEAD") {
         response.writeHead(405, { Allow: "GET, HEAD" });
         response.end();
@@ -566,7 +594,7 @@ const server = createApp();
 
 if (require.main === module) {
   server.listen(port, "0.0.0.0", () => {
-    console.log(`DemoniX & ArchonCoreX SaaS running on 0.0.0.0:${port}`);
+    console.log(`DemoniX Unified Billing & ArchonCoreX SaaS running on 0.0.0.0:${port}`);
   });
 }
 

@@ -43,7 +43,11 @@
 3. **Stripe (Optional)**:
    - Set `PAYMENT_GATEWAY=stripe`, `STRIPE_SECRET_KEY`, and `STRIPE_WEBHOOK_SECRET`.
    - Point webhook to `https://demonix.site/api/webhooks/stripe` for `checkout.session.completed`, `payment_intent.payment_failed`, `charge.refunded`.
-4. **Security Guarantee**: Subscriptions are **never** activated from frontend redirects or success flags. Activation occurs only after server-side HMAC-SHA256 signature verification (`/api/billing/verify`) or a signed gateway webhook (`/api/webhooks/razorpay` or `/api/webhooks/stripe`).
+4. **PayPal (Sandbox / International)**:
+   - Set `PAYPAL_ENVIRONMENT=sandbox`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, and `PAYPAL_WEBHOOK_ID`.
+   - Keep `PAYPAL_ACCOUNT_VERIFIED=false` until merchant eligibility is verified; enable via `PAYPAL_ACCOUNT_VERIFIED=true` or Admin Dashboard → Providers.
+   - Point webhook to `https://demonix.site/api/webhooks/paypal` for `PAYMENT.CAPTURE.COMPLETED`, `PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.REFUNDED`, `BILLING.SUBSCRIPTION.CANCELLED`.
+5. **Security Guarantee**: Subscriptions are **never** activated from frontend redirects or success flags. Activation occurs only after server-side signature/capture verification or a signed gateway webhook (`/api/webhooks/razorpay`, `/api/webhooks/stripe`, or `/api/webhooks/paypal`).
 
 ---
 
@@ -65,3 +69,14 @@ To enforce DemoniX subscription status and monthly API quotas from the ArchonCor
    - `200 OK`: `{ "valid": true, "tenant_id": "tenant_usr_...", "role": "agent", "plan": "startup-team", "monthly_quota": 500000, "usage_count": 1, "remaining_quota": 499999 }`
    - `401 / 403`: Invalid, revoked, expired key, suspended user, or inactive/expired subscription.
    - `429`: Monthly API quota exceeded.
+
+---
+
+## 5. Backup, Recovery, Monitoring & Payment Incident Response
+- **Database Backups**: Back up `DATABASE_PATH` (`demonix.db`) on a daily schedule using SQLite `.backup` or snapshot of the Render persistent disk (`/var/data/`). Never commit `.db` files to Git.
+- **Webhook Monitoring**: Review `/admin` → **Webhooks** for any `failed` events and `/admin` → **Audit Events** for all billing, refund, and plan changes.
+- **Stripe Business Verification**: Keep `STRIPE_ACCOUNT_VERIFIED=false` until Stripe business eligibility/KYC is approved; the Smart Payment Router automatically blocks unverified Stripe routing.
+- **Payment Incident Response**:
+  1. Immediately disable the affected provider in `/admin` → **Providers & Coupons** (never silently switch providers on failed payments).
+  2. Rotate `RAZORPAY_WEBHOOK_SECRET` / `STRIPE_WEBHOOK_SECRET` / `SESSION_SECRET` if compromise is suspected.
+  3. Reconcile `orders`, `transactions`, and `webhook_events` before issuing manual refunds or entitlement adjustments.

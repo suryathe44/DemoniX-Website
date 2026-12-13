@@ -86,12 +86,14 @@ test("End-to-end SaaS lifecycle: auth, RBAC, checkout, signed webhook, API keys,
     });
     assert.equal(checkoutRes.status, 201);
     const { checkout } = await checkoutRes.json();
-    assert.equal(checkout.amountInr, 1999);
+    assert.equal(checkout.subtotalMinor, 199900);
+    assert.equal(checkout.taxMinor, 35982);
+    assert.equal(checkout.amountInr, 2359);
     assert.equal(checkout.mode, "test");
 
-    // Verify subscription is still pending_payment
+    // Verify subscription is still pending
     const dashBefore = await (await fetch(base + "/api/portal/dashboard", { headers: { Cookie: customerCookie } })).json();
-    assert.equal(dashBefore.subscription.status, "pending_payment");
+    assert.equal(dashBefore.subscription.status, "pending");
 
     // 6. Webhook verification: reject invalid signature, accept valid HMAC-SHA256 webhook
     const webhookBody = JSON.stringify({
@@ -100,7 +102,7 @@ test("End-to-end SaaS lifecycle: auth, RBAC, checkout, signed webhook, API keys,
         payment: {
           entity: {
             id: "pay_sbx_1001",
-            order_id: checkout.orderId
+            order_id: checkout.providerOrderId
           }
         }
       }

@@ -8,8 +8,16 @@
     "dev": "node server.js",
     "test": "node --test"
   },
-  "keywords": ["ai", "security", "phishing", "scam"],
+  "keywords": [
+    "ai",
+    "security",
+    "phishing",
+    "scam"
+  ],
   "author": "",
   "license": "ISC",
-  "dependencies": {}
+  "dependencies": {
+    "razorpay": "^2.9.8",
+    "stripe": "^23.3.0"
+  }
 }

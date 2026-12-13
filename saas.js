@@ -3,8 +3,11 @@
 (function () {
   const page = document.body.dataset.page || "";
   let billingCycle = "monthly";
+  let selectedCurrency = "INR";
   let cachedPlans = [];
   let cachedChangelog = [];
+
+  const CURRENCY_SYMBOLS = { INR: "₹", USD: "$", EUR: "€", GBP: "£" };
 
   async function api(url, options = {}) {
     const res = await fetch(url, {
@@ -43,8 +46,14 @@
     return node;
   }
 
-  function formatInr(amount) {
-    return "₹" + Number(amount || 0).toLocaleString("en-IN");
+  function formatMoney(major, currency = "INR") {
+    const sym = CURRENCY_SYMBOLS[currency] || `${currency} `;
+    return `${sym}${Number(major || 0).toLocaleString("en-IN")}`;
+  }
+
+  function formatMinor(minor, currency = "INR") {
+    const sym = CURRENCY_SYMBOLS[currency] || `${currency} `;
+    return `${sym}${(Number(minor || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
 
   function statusPill(status) {
@@ -52,6 +61,14 @@
   }
 
   // --- Pricing Renderer (shared by /archoncorex and /pricing) ---
+  function getPlanDisplayPrice(plan) {
+    if (selectedCurrency === "INR") {
+      return billingCycle === "annual" ? plan.price_annual_inr : plan.price_monthly_inr;
+    }
+    const map = plan.currency_prices || {};
+    return map[selectedCurrency] ? map[selectedCurrency][billingCycle] : 0;
+  }
+
   function renderPlans() {
     const container = document.getElementById("pricing-cards");
     if (!container) return;
@@ -68,8 +85,8 @@
         amountBox.textContent = "Custom ";
         amountBox.appendChild(el("small", { text: "/ annual" }));
       } else {
-        const price = billingCycle === "annual" ? plan.price_annual_inr : plan.price_monthly_inr;
-        amountBox.textContent = formatInr(price) + " ";
+        const price = getPlanDisplayPrice(plan);
+        amountBox.textContent = formatMoney(price, selectedCurrency) + " ";
         amountBox.appendChild(el("small", { text: billingCycle === "annual" ? "/ year" : "/ month" }));
       }
       card.appendChild(amountBox);
@@ -88,8 +105,7 @@
       card.appendChild(specs);
 
       if (plan.is_custom_pricing) {
-        const link = el("a", { class: "site-button site-button-outline", href: "/enterprise", text: "Contact Sales" });
-        card.appendChild(link);
+        card.appendChild(el("a", { class: "site-button site-button-outline", href: "/enterprise", text: "Contact Sales" }));
       } else {
         const btn = el("button", {
           type: "button",
@@ -114,15 +130,31 @@
         window.location.href = `/portal?next=/pricing`;
         return;
       }
+      const couponInput = document.getElementById("pricing-coupon");
+      const couponCode = couponInput ? couponInput.value.trim() : "";
+      const provSelect = document.getElementById("pricing-provider");
+      const provider = provSelect && provSelect.value ? provSelect.value : null;
+      const idempotencyKey = `chk_${me.user.id}_${plan.slug}_${billingCycle}_${selectedCurrency}_${provider || "auto"}_${Date.now()}`;
       const res = await api("/api/billing/checkout", {
         method: "POST",
-        body: JSON.stringify({ planSlug: plan.slug, billingCycle })
+        body: JSON.stringify({
+          planSlug: plan.slug,
+          billingCycle,
+          currency: selectedCurrency,
+          provider,
+          couponCode,
+          idempotencyKey
+        })
       });
       const c = res.checkout;
+      if (c.checkoutUrl) {
+        window.location.href = c.checkoutUrl;
+        return;
+      }
       const panel = document.getElementById("checkout-sandbox-panel");
       const summary = document.getElementById("checkout-summary");
       if (panel && summary) {
-        summary.textContent = `Plan: ${c.planName} (${c.billingCycle}) · Amount: ${formatInr(c.amountInr)} · Order ID: ${c.orderId} · Mode: ${c.mode}`;
+        summary.textContent = `Plan: ${c.planName} (${c.billingCycle}) · Provider: ${c.provider.toUpperCase()} · Total: ${formatMinor(c.totalMinor, c.currency)} (Subtotal ${formatMinor(c.subtotalMinor, c.currency)}, Discount -${formatMinor(c.discountMinor, c.currency)}, Tax ${formatMinor(c.taxMinor, c.currency)}) · Order ID: ${c.orderId} · Mode: ${c.mode}`;
         panel.hidden = false;
         panel.scrollIntoView({ behavior: "smooth" });
       }
@@ -139,6 +171,14 @@
         renderPlans();
       });
     });
+
+    const curSelect = document.getElementById("pricing-currency");
+    if (curSelect) {
+      curSelect.addEventListener("change", () => {
+        selectedCurrency = curSelect.value;
+        renderPlans();
+      });
+    }
 
     const cancelBtn = document.getElementById("btn-cancel-checkout");
     if (cancelBtn) {
@@ -215,6 +255,7 @@
     const dashView = document.getElementById("dashboard-view");
     const logoutBtn = document.getElementById("btn-logout");
     const adminLink = document.getElementById("nav-admin-link");
+    let activeSubId = null;
 
     document.querySelectorAll("[data-auth-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -228,13 +269,15 @@
       });
     });
 
+    const portalTabs = ["keys", "billing", "subscription", "account", "security", "support"];
     document.querySelectorAll("[data-portal-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("[data-portal-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
         const t = btn.dataset.portalTab;
-        document.getElementById("tab-keys").hidden = t !== "keys";
-        document.getElementById("tab-billing").hidden = t !== "billing";
-        document.getElementById("tab-support").hidden = t !== "support";
+        for (const tabName of portalTabs) {
+          const panel = document.getElementById(`tab-${tabName}`);
+          if (panel) panel.hidden = tabName !== t;
+        }
       });
     });
 
@@ -255,19 +298,30 @@
         adminLink.hidden = dash.user.role !== "admin";
 
         document.getElementById("dash-user-name").textContent = dash.user.name + (dash.user.company ? ` (${dash.user.company})` : "");
-        document.getElementById("dash-user-email").textContent = dash.user.email;
+        document.getElementById("dash-user-email").textContent = `${dash.user.email} · ${dash.user.country} / ${dash.user.preferred_currency}`;
         document.getElementById("dash-user-verified").textContent = dash.user.email_verified ? "Email verified ✓" : "Email pending verification";
 
+        // Populate profile form
+        document.getElementById("prof-name").value = dash.user.name || "";
+        document.getElementById("prof-company").value = dash.user.company || "";
+        document.getElementById("prof-country").value = dash.user.country || "IN";
+        document.getElementById("prof-currency").value = dash.user.preferred_currency || "INR";
+        document.getElementById("prof-address").value = dash.user.billing_address || "";
+        document.getElementById("prof-tax").value = dash.user.tax_id || "";
+
         const sub = dash.subscription;
+        activeSubId = sub ? sub.id : null;
         const cancelSubBtn = document.getElementById("btn-cancel-sub");
         if (sub) {
           document.getElementById("dash-plan-name").textContent = `${sub.plan_name} (${sub.billing_cycle})`;
-          document.getElementById("dash-plan-status").textContent = `Status: ${sub.status}` + (sub.current_period_end ? ` · Renews/Ends ${sub.current_period_end.slice(0, 10)}` : "");
+          document.getElementById("dash-plan-status").textContent =
+            `Status: ${sub.status} · Provider: ${String(sub.gateway || "").toUpperCase()}` +
+            (sub.current_period_end ? ` · Ends ${sub.current_period_end.slice(0, 10)}` : "");
           cancelSubBtn.hidden = sub.status !== "active";
           cancelSubBtn.onclick = async () => {
             try {
               await api("/api/billing/cancel", { method: "POST", body: JSON.stringify({ subscriptionId: sub.id }) });
-              showAlert("portal-alert", "Subscription canceled.", "success");
+              showAlert("portal-alert", "Subscription cancelled.", "success");
               loadDashboard();
             } catch (err) {
               showAlert("portal-alert", err.message, "error");
@@ -285,7 +339,7 @@
         const pct = limit > 0 ? Math.min((used / limit) * 100, 100) : 0;
         document.getElementById("dash-usage-bar").style.width = `${pct}%`;
 
-        // Render API keys
+        // API Keys
         const keysBody = document.getElementById("keys-tbody");
         keysBody.textContent = "";
         for (const k of dash.apiKeys) {
@@ -298,7 +352,6 @@
           const actionsTd = el("td");
           if (k.status === "active") {
             const rotBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Rotate" });
-            rotBtn.style.marginRight = "6px";
             rotBtn.addEventListener("click", async () => {
               try {
                 const res = await api(`/api/keys/${k.id}/rotate`, { method: "POST", body: "{}" });
@@ -328,34 +381,88 @@
           keysBody.appendChild(tr);
         }
 
-        // Render Invoices
+        // Invoices with PDF download
         const invBody = document.getElementById("invoices-tbody");
         invBody.textContent = "";
         for (const inv of dash.invoices) {
           const tr = el("tr");
           tr.appendChild(el("td", { text: inv.invoice_number }));
-          tr.appendChild(el("td", { text: formatInr(inv.amount_inr) }));
+          tr.appendChild(el("td", { text: inv.subtotal_minor ? formatMinor(inv.subtotal_minor - (inv.discount_minor || 0) + (inv.tax_minor || 0), inv.currency) : formatMoney(inv.amount_inr, inv.currency) }));
           tr.appendChild(el("td", {}, [statusPill(inv.status)]));
           tr.appendChild(el("td", { text: `${inv.billing_period_start.slice(0, 10)} → ${inv.billing_period_end.slice(0, 10)}` }));
           tr.appendChild(el("td", { text: inv.issued_at.slice(0, 10) }));
+          tr.appendChild(el("td", {}, [el("a", { class: "site-button site-button-outline site-button-sm", href: `/api/invoices/${inv.id}/pdf`, text: "Download PDF" })]));
           invBody.appendChild(tr);
         }
 
-        // Render Payments
+        // Transactions + Refund Request
         const payBody = document.getElementById("payments-tbody");
         payBody.textContent = "";
-        for (const p of dash.payments) {
+        for (const t of dash.transactions || []) {
           const tr = el("tr");
-          tr.appendChild(el("td", { text: p.gateway_order_id }));
-          tr.appendChild(el("td", { text: p.plan_name }));
-          tr.appendChild(el("td", { text: formatInr(p.amount_inr) }));
-          tr.appendChild(el("td", {}, [statusPill(p.status)]));
-          tr.appendChild(el("td", { text: p.refund_status }));
-          tr.appendChild(el("td", { text: p.created_at.slice(0, 10) }));
+          tr.appendChild(el("td", { text: t.id }));
+          tr.appendChild(el("td", { text: String(t.provider).toUpperCase() }));
+          tr.appendChild(el("td", { text: formatMinor(t.amount_minor, t.currency) }));
+          tr.appendChild(el("td", {}, [statusPill(t.status)]));
+          tr.appendChild(el("td", { text: t.created_at.slice(0, 10) }));
+          const tdAct = el("td");
+          if (t.status === "captured") {
+            const refBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Request Refund" });
+            refBtn.addEventListener("click", async () => {
+              try {
+                await api("/api/billing/refund-request", {
+                  method: "POST",
+                  body: JSON.stringify({ transactionId: t.id, reason: "Customer requested refund via portal" })
+                });
+                showAlert("portal-alert", "Refund request submitted for admin review.", "success");
+                loadDashboard();
+              } catch (err) {
+                showAlert("portal-alert", err.message, "error");
+              }
+            });
+            tdAct.appendChild(refBtn);
+          }
+          tr.appendChild(tdAct);
           payBody.appendChild(tr);
         }
 
-        // Render Support
+        // Refunds
+        const refBody = document.getElementById("refunds-tbody");
+        refBody.textContent = "";
+        for (const r of dash.refunds || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: r.id }));
+          tr.appendChild(el("td", { text: formatMinor(r.amount_minor, r.currency) }));
+          tr.appendChild(el("td", {}, [statusPill(r.status)]));
+          tr.appendChild(el("td", { text: r.reason }));
+          tr.appendChild(el("td", { text: r.created_at.slice(0, 10) }));
+          refBody.appendChild(tr);
+        }
+
+        // Security: Active Sessions & Subscription Events
+        const sesBody = document.getElementById("sessions-tbody");
+        sesBody.textContent = "";
+        for (const s of dash.activeSessions || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: s.id }));
+          tr.appendChild(el("td", { text: s.ip_address || "—" }));
+          tr.appendChild(el("td", { text: s.expires_at.slice(0, 10) }));
+          tr.appendChild(el("td", { text: s.created_at.slice(0, 10) }));
+          sesBody.appendChild(tr);
+        }
+
+        const sevBody = document.getElementById("sub-events-tbody");
+        sevBody.textContent = "";
+        for (const ev of dash.subscriptionEvents || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: ev.from_state }));
+          tr.appendChild(el("td", { text: ev.to_state }));
+          tr.appendChild(el("td", { text: ev.reason || "—" }));
+          tr.appendChild(el("td", { text: ev.created_at.slice(0, 19).replace("T", " ") }));
+          sevBody.appendChild(tr);
+        }
+
+        // Support
         const supBody = document.getElementById("support-tbody");
         supBody.textContent = "";
         for (const s of dash.supportRequests) {
@@ -472,6 +579,48 @@
       }
     });
 
+    document.getElementById("form-change-plan").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!activeSubId) {
+        showAlert("portal-alert", "No active subscription to modify.", "error");
+        return;
+      }
+      try {
+        const res = await api("/api/billing/change-plan", {
+          method: "POST",
+          body: JSON.stringify({
+            subscriptionId: activeSubId,
+            targetPlanSlug: document.getElementById("change-plan-select").value
+          })
+        });
+        showAlert("portal-alert", `Subscription ${res.direction} applied.`, "success");
+        loadDashboard();
+      } catch (err) {
+        showAlert("portal-alert", err.message, "error");
+      }
+    });
+
+    document.getElementById("form-profile").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/portal/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            name: document.getElementById("prof-name").value,
+            company: document.getElementById("prof-company").value,
+            country: document.getElementById("prof-country").value,
+            preferred_currency: document.getElementById("prof-currency").value,
+            billing_address: document.getElementById("prof-address").value,
+            tax_id: document.getElementById("prof-tax").value
+          })
+        });
+        showAlert("portal-alert", "Billing profile updated.", "success");
+        loadDashboard();
+      } catch (err) {
+        showAlert("portal-alert", err.message, "error");
+      }
+    });
+
     document.getElementById("form-support").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -496,6 +645,21 @@
       loadDashboard();
     });
 
+    // Server-side PayPal capture verification when returning from PayPal hosted approval
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("paypal_return") === "1" && params.get("order_id")) {
+      try {
+        await api("/api/billing/paypal/capture", {
+          method: "POST",
+          body: JSON.stringify({ orderId: params.get("order_id") })
+        });
+        showAlert("portal-alert", "PayPal payment captured and subscription activated.", "success");
+      } catch (err) {
+        showAlert("portal-alert", err.message, "error");
+      }
+      window.history.replaceState({}, "", "/portal");
+    }
+
     loadDashboard();
   }
 
@@ -519,6 +683,25 @@
         content.hidden = false;
         logoutBtn.hidden = false;
 
+        // Metrics Grid
+        const m = data.metrics || {};
+        const metricsGrid = document.getElementById("admin-metrics-grid");
+        metricsGrid.textContent = "";
+        const metricCards = [
+          ["TOTAL CUSTOMERS", String(m.totalCustomers || 0), `Active Subs: ${m.activeSubscriptions || 0} · Churn: ${m.subscriptionChurn || 0}`],
+          ["MRR / ARR (INR)", `${formatMoney(m.mrrInr || 0, "INR")} / mo`, `ARR: ${formatMoney(m.arrInr || 0, "INR")}`],
+          ["TRANSACTIONS", `${m.successfulTransactions || 0} OK / ${m.failedTransactions || 0} Failed`, `Razorpay: ${m.razorpayTransactions || 0} · Stripe: ${m.stripeTransactions || 0}`]
+        ];
+        for (const [label, val, sub] of metricCards) {
+          metricsGrid.appendChild(
+            el("div", { class: "glass-panel" }, [
+              el("div", { class: "eyebrow" }, [el("span", { text: label })]),
+              el("h3", { class: "mt-1", text: val }),
+              el("p", { class: "text-xs mt-1", text: sub })
+            ])
+          );
+        }
+
         // Plans editor
         const plansList = document.getElementById("admin-plans-list");
         plansList.textContent = "";
@@ -537,8 +720,7 @@
           grid.appendChild(el("div", { class: "saas-field" }, [el("label", { text: "Max Agents" }), agInput]));
           row.appendChild(grid);
 
-          const saveBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Save Plan" });
-          saveBtn.style.marginTop = "12px";
+          const saveBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm mt-2", text: "Save Plan" });
           saveBtn.addEventListener("click", async () => {
             try {
               await api(`/api/admin/plans/${p.id}`, {
@@ -558,6 +740,64 @@
           });
           row.appendChild(saveBtn);
           plansList.appendChild(row);
+        }
+
+        // Providers
+        const provBody = document.getElementById("admin-providers-tbody");
+        provBody.textContent = "";
+        for (const pr of data.paymentProviders || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: pr.name }));
+          tr.appendChild(el("td", { text: pr.is_enabled ? "Enabled" : "Disabled" }));
+          tr.appendChild(el("td", { text: pr.account_verified ? "Verified" : "Unverified" }));
+          tr.appendChild(el("td", { text: pr.mode }));
+          tr.appendChild(el("td", { text: pr.supported_currencies_json }));
+          const btn = el("button", {
+            type: "button",
+            class: "site-button site-button-outline site-button-sm",
+            text: pr.is_enabled ? "Disable" : "Enable & Verify"
+          });
+          btn.addEventListener("click", async () => {
+            await api(`/api/admin/providers/${pr.id}`, {
+              method: "PUT",
+              body: JSON.stringify({ is_enabled: !pr.is_enabled, account_verified: !pr.is_enabled ? true : Boolean(pr.account_verified) })
+            });
+            loadAdmin();
+          });
+          tr.appendChild(el("td", {}, [btn]));
+          provBody.appendChild(tr);
+        }
+
+        // Currencies
+        const curBody = document.getElementById("admin-currencies-tbody");
+        curBody.textContent = "";
+        for (const c of data.currencies || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: c.code }));
+          tr.appendChild(el("td", { text: c.symbol }));
+          tr.appendChild(el("td", { text: c.razorpay_supported ? "Yes" : "No" }));
+          tr.appendChild(el("td", { text: c.stripe_supported ? "Yes" : "No" }));
+          tr.appendChild(el("td", {}, [statusPill(c.is_active ? "active" : "suspended")]));
+          const btn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: c.is_active ? "Disable" : "Enable" });
+          btn.addEventListener("click", async () => {
+            await api(`/api/admin/currencies/${c.code}`, { method: "PUT", body: JSON.stringify({ is_active: !c.is_active }) });
+            loadAdmin();
+          });
+          tr.appendChild(el("td", {}, [btn]));
+          curBody.appendChild(tr);
+        }
+
+        // Coupons
+        const cpnBody = document.getElementById("admin-coupons-tbody");
+        cpnBody.textContent = "";
+        for (const c of data.coupons || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: c.code }));
+          tr.appendChild(el("td", { text: c.discount_type }));
+          tr.appendChild(el("td", { text: String(c.discount_value) }));
+          tr.appendChild(el("td", { text: `${c.redemptions_count} / ${c.max_redemptions || "∞"}` }));
+          tr.appendChild(el("td", {}, [statusPill(c.is_active ? "active" : "expired")]));
+          cpnBody.appendChild(tr);
         }
 
         // Customers
@@ -601,28 +841,56 @@
           subsBody.appendChild(tr);
         }
 
-        // Payments
+        // Transactions
         const payBody = document.getElementById("admin-payments-tbody");
         payBody.textContent = "";
-        for (const p of data.payments) {
+        for (const t of data.transactions || []) {
           const tr = el("tr");
-          tr.appendChild(el("td", { text: p.gateway_order_id }));
-          tr.appendChild(el("td", { text: p.user_email }));
-          tr.appendChild(el("td", { text: formatInr(p.amount_inr) }));
-          tr.appendChild(el("td", {}, [statusPill(p.status)]));
-          tr.appendChild(el("td", { text: p.verified_via_webhook ? "Yes" : "No" }));
-          tr.appendChild(el("td", { text: p.refund_status }));
+          tr.appendChild(el("td", { text: t.id }));
+          tr.appendChild(el("td", { text: t.user_email }));
+          tr.appendChild(el("td", { text: String(t.provider).toUpperCase() }));
+          tr.appendChild(el("td", { text: formatMinor(t.amount_minor, t.currency) }));
+          tr.appendChild(el("td", {}, [statusPill(t.status)]));
+          tr.appendChild(el("td", { text: t.verified_via_webhook ? "Yes" : "No" }));
+          payBody.appendChild(tr);
+        }
+
+        // Refunds
+        const refBody = document.getElementById("admin-refunds-tbody");
+        refBody.textContent = "";
+        for (const r of data.refunds || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: r.id }));
+          tr.appendChild(el("td", { text: r.user_email }));
+          tr.appendChild(el("td", { text: String(r.provider).toUpperCase() }));
+          tr.appendChild(el("td", { text: formatMinor(r.amount_minor, r.currency) }));
+          tr.appendChild(el("td", {}, [statusPill(r.status)]));
+          tr.appendChild(el("td", { text: r.reason }));
           const tdAct = el("td");
-          if (p.status === "captured") {
-            const refBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Mark Refunded" });
-            refBtn.addEventListener("click", async () => {
-              await api(`/api/admin/payments/${p.id}/refund`, { method: "POST", body: "{}" });
+          if (r.status === "requested") {
+            const appBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Approve" });
+            appBtn.addEventListener("click", async () => {
+              await api(`/api/admin/refunds/${r.id}`, { method: "POST", body: JSON.stringify({ action: "approve" }) });
               loadAdmin();
             });
-            tdAct.appendChild(refBtn);
+            tdAct.appendChild(appBtn);
           }
           tr.appendChild(tdAct);
-          payBody.appendChild(tr);
+          refBody.appendChild(tr);
+        }
+
+        // Webhooks
+        const whBody = document.getElementById("admin-webhooks-tbody");
+        whBody.textContent = "";
+        for (const w of data.webhookEvents || []) {
+          const tr = el("tr");
+          tr.appendChild(el("td", { text: w.provider }));
+          tr.appendChild(el("td", { text: w.provider_event_id }));
+          tr.appendChild(el("td", { text: w.event_type }));
+          tr.appendChild(el("td", {}, [statusPill(w.status)]));
+          tr.appendChild(el("td", { text: w.error_message || "—" }));
+          tr.appendChild(el("td", { text: w.received_at.slice(0, 19).replace("T", " ") }));
+          whBody.appendChild(tr);
         }
 
         // API Usage
@@ -701,6 +969,28 @@
         content.hidden = true;
         showAlert("admin-alert", err.status === 401 || err.status === 403 ? "Admin authentication required. Sign in as an admin on /portal." : err.message, "error");
       }
+    }
+
+    const cpnForm = document.getElementById("form-admin-coupon");
+    if (cpnForm) {
+      cpnForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/admin/coupons", {
+            method: "POST",
+            body: JSON.stringify({
+              code: document.getElementById("cpn-code").value,
+              discount_type: document.getElementById("cpn-type").value,
+              discount_value: Number(document.getElementById("cpn-val").value)
+            })
+          });
+          cpnForm.reset();
+          showAlert("admin-alert", "Coupon created.", "success");
+          loadAdmin();
+        } catch (err) {
+          showAlert("admin-alert", err.message, "error");
+        }
+      });
     }
 
     const chgForm = document.getElementById("form-admin-changelog");

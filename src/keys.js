@@ -158,17 +158,24 @@ function verifyApiKeyAndCheckQuota(db, rawKey, { consume = false, endpoint = "/v
   }
 
   const sub = getActiveSubscription(db, row.user_id);
-  if (!sub || sub.status !== "active") {
-    return { valid: false, status: 403, reason: "Subscription is not active" };
+  const ent = db.prepare("SELECT * FROM entitlements WHERE user_id = ? AND product_id = 'prod_archoncorex'").get(row.user_id);
+  const allowedStatuses = new Set(["active", "trialing", "grace_period"]);
+  const effectiveOk = ent
+    ? allowedStatuses.has(ent.status) && (!ent.valid_until || new Date(ent.valid_until).getTime() > Date.now() || (ent.status === "grace_period" && ent.grace_until && new Date(ent.grace_until).getTime() > Date.now()))
+    : (sub && sub.status === "active");
+
+  if (!sub || !effectiveOk) {
+    return { valid: false, status: 403, reason: "Subscription or entitlement is not active" };
   }
 
+  const monthlyLimit = ent ? ent.api_limit_monthly : sub.api_limit_monthly;
   const used = getMonthlyUsageCount(db, row.user_id);
-  if (used >= sub.api_limit_monthly) {
+  if (used >= monthlyLimit) {
     return {
       valid: false,
       status: 429,
       reason: "Monthly API quota exceeded",
-      monthly_quota: sub.api_limit_monthly,
+      monthly_quota: monthlyLimit,
       usage_count: used
     };
   }

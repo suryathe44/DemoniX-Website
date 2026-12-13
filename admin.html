@@ -44,10 +44,14 @@
           <div id="admin-alert" class="alert-box" hidden></div>
 
           <div id="admin-content" hidden>
+            <div class="portal-grid" id="admin-metrics-grid"></div>
+
             <div class="tab-bar">
               <button class="tab-btn is-active" type="button" data-admin-tab="plans">Pricing Plans</button>
+              <button class="tab-btn" type="button" data-admin-tab="providers">Providers &amp; Coupons</button>
               <button class="tab-btn" type="button" data-admin-tab="customers">Customers</button>
-              <button class="tab-btn" type="button" data-admin-tab="subscriptions">Subscriptions &amp; Payments</button>
+              <button class="tab-btn" type="button" data-admin-tab="subscriptions">Transactions &amp; Refunds</button>
+              <button class="tab-btn" type="button" data-admin-tab="webhooks">Webhooks</button>
               <button class="tab-btn" type="button" data-admin-tab="usage">API Usage</button>
               <button class="tab-btn" type="button" data-admin-tab="leads">Enterprise Leads</button>
               <button class="tab-btn" type="button" data-admin-tab="support">Support</button>
@@ -58,6 +62,38 @@
             <div id="admin-tab-plans" class="glass-panel">
               <h3>Manage Pricing Plans &amp; Limits</h3>
               <div id="admin-plans-list" class="stack-grid mt-2"></div>
+            </div>
+
+            <div id="admin-tab-providers" class="glass-panel" hidden>
+              <h3>Payment Providers (Razorpay &amp; Stripe)</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Provider</th><th>Enabled</th><th>Verified Account</th><th>Mode</th><th>Currencies</th><th>Action</th></tr></thead>
+                  <tbody id="admin-providers-tbody"></tbody>
+                </table>
+              </div>
+              <h3 class="mt-3">Currencies</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Symbol</th><th>Razorpay</th><th>Stripe</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="admin-currencies-tbody"></tbody>
+                </table>
+              </div>
+              <h3 class="mt-3">Coupons</h3>
+              <form id="form-admin-coupon" class="saas-form-grid mt-2 align-end max-w-640">
+                <div class="saas-field"><label for="cpn-code">Code</label><input id="cpn-code" type="text" required placeholder="SAVE25"></div>
+                <div class="saas-field"><label for="cpn-type">Type</label>
+                  <select id="cpn-type"><option value="percent">Percent (%)</option><option value="fixed">Fixed</option></select>
+                </div>
+                <div class="saas-field"><label for="cpn-val">Value</label><input id="cpn-val" type="number" required min="1" value="20"></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Create Coupon</span><span class="btn-badge">+</span></button>
+              </form>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Redemptions</th><th>Status</th></tr></thead>
+                  <tbody id="admin-coupons-tbody"></tbody>
+                </table>
+              </div>
             </div>
 
             <div id="admin-tab-customers" class="glass-panel" hidden>
@@ -78,11 +114,28 @@
                   <tbody id="admin-subs-tbody"></tbody>
                 </table>
               </div>
-              <h3>Payments &amp; Invoices</h3>
+              <h3>Transactions</h3>
               <div class="table-wrap mt-2">
                 <table class="data-table">
-                  <thead><tr><th>Order</th><th>Customer</th><th>Amount</th><th>Status</th><th>Webhook</th><th>Refund</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Transaction</th><th>Customer</th><th>Provider</th><th>Amount</th><th>Status</th><th>Webhook</th></tr></thead>
                   <tbody id="admin-payments-tbody"></tbody>
+                </table>
+              </div>
+              <h3 class="mt-3">Refund Requests</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Refund ID</th><th>Customer</th><th>Provider</th><th>Amount</th><th>Status</th><th>Reason</th><th>Action</th></tr></thead>
+                  <tbody id="admin-refunds-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-webhooks" class="glass-panel" hidden>
+              <h3>Webhook Events &amp; Failures</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Provider</th><th>Event ID</th><th>Type</th><th>Status</th><th>Error</th><th>Received</th></tr></thead>
+                  <tbody id="admin-webhooks-tbody"></tbody>
                 </table>
               </div>
             </div>

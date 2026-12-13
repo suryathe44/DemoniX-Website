@@ -67,11 +67,67 @@ function getAdminOverview(db) {
     SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 100
   `).all();
 
+  const products = db.prepare("SELECT * FROM products ORDER BY created_at ASC").all();
+  const currencies = db.prepare("SELECT * FROM currencies ORDER BY code ASC").all();
+  const paymentProviders = db.prepare("SELECT * FROM payment_providers ORDER BY id ASC").all();
+  const coupons = db.prepare("SELECT * FROM coupons ORDER BY created_at DESC").all();
+  const transactions = db.prepare(`
+    SELECT t.*, u.email AS user_email, o.billing_cycle
+    FROM transactions t
+    JOIN users u ON u.id = t.user_id
+    JOIN orders o ON o.id = t.order_id
+    ORDER BY t.created_at DESC
+    LIMIT 100
+  `).all();
+  const refunds = db.prepare(`
+    SELECT r.*, u.email AS user_email
+    FROM refunds r
+    JOIN users u ON u.id = r.user_id
+    ORDER BY r.created_at DESC
+    LIMIT 100
+  `).all();
+  const webhookEvents = db.prepare(`
+    SELECT * FROM webhook_events ORDER BY received_at DESC LIMIT 100
+  `).all();
+
+  const activeSubs = subscriptions.filter((s) => s.status === "active");
+  const cancelledSubs = subscriptions.filter((s) => s.status === "cancelled" || s.status === "expired");
+  let mrrInr = 0;
+  for (const s of activeSubs) {
+    const plan = plans.find((p) => p.id === s.plan_id);
+    if (!plan) continue;
+    mrrInr += s.billing_cycle === "annual" ? Math.round((plan.price_annual_inr || 0) / 12) : (plan.price_monthly_inr || 0);
+  }
+  const metrics = {
+    totalCustomers: customers.filter((c) => c.role === "customer").length,
+    activeSubscriptions: activeSubs.length,
+    mrrInr,
+    arrInr: mrrInr * 12,
+    successfulTransactions: transactions.filter((t) => t.status === "captured").length,
+    failedTransactions: transactions.filter((t) => t.status === "failed").length,
+    refundTotals: refunds.filter((r) => r.status === "completed").length,
+    razorpayTransactions: transactions.filter((t) => t.provider === "razorpay").length,
+    stripeTransactions: transactions.filter((t) => t.provider === "stripe").length,
+    subscriptionChurn: cancelledSubs.length,
+    providerRevenue: {
+      razorpayMinor: transactions.filter((t) => t.provider === "razorpay" && t.status === "captured").reduce((a, b) => a + b.amount_minor, 0),
+      stripeMinor: transactions.filter((t) => t.provider === "stripe" && t.status === "captured").reduce((a, b) => a + b.amount_minor, 0)
+    }
+  };
+
   return {
+    metrics,
     customers,
     subscriptions,
     plans,
+    products,
+    currencies,
+    paymentProviders,
+    coupons,
     payments,
+    transactions,
+    refunds,
+    webhookEvents,
     invoices,
     apiUsage,
     supportRequests,
@@ -79,6 +135,77 @@ function getAdminOverview(db) {
     changelog,
     auditEvents
   };
+}
+
+function togglePaymentProvider(db, adminUser, providerId, body, ipAddress = "") {
+  const row = db.prepare("SELECT * FROM payment_providers WHERE id = ?").get(providerId);
+  if (!row) return { error: "Provider not found.", status: 404 };
+  const isEnabled = body.is_enabled !== undefined ? (body.is_enabled ? 1 : 0) : row.is_enabled;
+  const accountVerified = body.account_verified !== undefined ? (body.account_verified ? 1 : 0) : row.account_verified;
+  const mode = body.mode === "live" ? "live" : "test";
+
+  db.prepare(`
+    UPDATE payment_providers SET is_enabled = ?, account_verified = ?, mode = ?, updated_at = ? WHERE id = ?
+  `).run(isEnabled, accountVerified, mode, nowIso(), providerId);
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.provider_updated",
+    targetType: "payment_provider",
+    targetId: providerId,
+    metadata: { is_enabled: isEnabled, account_verified: accountVerified, mode },
+    ipAddress
+  });
+  return { status: 200, provider: db.prepare("SELECT * FROM payment_providers WHERE id = ?").get(providerId) };
+}
+
+function toggleCurrency(db, adminUser, code, body, ipAddress = "") {
+  const curCode = String(code || "").toUpperCase();
+  const row = db.prepare("SELECT * FROM currencies WHERE code = ?").get(curCode);
+  if (!row) return { error: "Currency not found.", status: 404 };
+  const isActive = body.is_active ? 1 : 0;
+  db.prepare("UPDATE currencies SET is_active = ? WHERE code = ?").run(isActive, curCode);
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.currency_updated",
+    targetType: "currency",
+    targetId: curCode,
+    metadata: { is_active: isActive },
+    ipAddress
+  });
+  return { status: 200, currency: db.prepare("SELECT * FROM currencies WHERE code = ?").get(curCode) };
+}
+
+function createCoupon(db, adminUser, body, ipAddress = "") {
+  const code = cleanString(body.code, 40).toUpperCase();
+  const discountType = body.discount_type === "fixed" ? "fixed" : "percent";
+  const discountValue = Math.max(1, Number(body.discount_value) || 0);
+  const currencyCode = cleanString(body.currency_code, 8).toUpperCase() || "INR";
+  const maxRedemptions = Math.max(0, Number(body.max_redemptions) || 0);
+  if (code.length < 3) return { error: "Coupon code must be at least 3 characters.", status: 400 };
+  if (discountType === "percent" && discountValue > 90) return { error: "Percent discount cannot exceed 90%.", status: 400 };
+
+  const existing = db.prepare("SELECT id FROM coupons WHERE code = ?").get(code);
+  if (existing) return { error: "Coupon code already exists.", status: 409 };
+
+  const id = generateId("cpn");
+  db.prepare(`
+    INSERT INTO coupons (id, code, discount_type, discount_value, currency_code, max_redemptions, is_active, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  `).run(id, code, discountType, discountValue, currencyCode, maxRedemptions, nowIso());
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.coupon_created",
+    targetType: "coupon",
+    targetId: id,
+    metadata: { code, discountType, discountValue },
+    ipAddress
+  });
+  return { status: 201, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(id) };
 }
 
 function updatePlan(db, adminUser, planId, body, ipAddress = "") {
@@ -106,6 +233,13 @@ function updatePlan(db, adminUser, planId, body, ipAddress = "") {
     apiLimit, maxAgents, maxUsers,
     auditRetention, supportLevel, isActive, nowIso(), plan.id
   );
+
+  // Sync updated limits to active entitlements on this plan
+  db.prepare(`
+    UPDATE entitlements
+    SET api_limit_monthly = ?, max_agents = ?, max_users = ?, audit_retention_days = ?, updated_at = ?
+    WHERE plan_id = ? AND status IN ('active', 'trialing', 'grace_period')
+  `).run(apiLimit, maxAgents, maxUsers, auditRetention, nowIso(), plan.id);
 
   recordAudit(db, {
     actorUserId: adminUser.id,
@@ -252,5 +386,8 @@ module.exports = {
   setUserStatus,
   updateSupportRequestStatus,
   createEnterpriseLead,
-  createChangelogEntry
+  createChangelogEntry,
+  togglePaymentProvider,
+  toggleCurrency,
+  createCoupon
 };

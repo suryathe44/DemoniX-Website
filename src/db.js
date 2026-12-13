@@ -189,16 +189,21 @@ function runMigrations(db) {
     );
   `);
 
-  const applied = new Set(
-    db.prepare("SELECT version FROM schema_migrations").all().map((row) => row.version)
-  );
-
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
   for (const file of files) {
-    if (applied.has(file)) continue;
-    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
-    db.exec(sql);
-    db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(file, nowIso());
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      const already = db.prepare("SELECT version FROM schema_migrations WHERE version = ?").get(file);
+      if (!already) {
+        const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+        db.exec(sql);
+        db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(file, nowIso());
+      }
+      db.exec("COMMIT;");
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
+    }
   }
 }
 
@@ -254,6 +259,73 @@ function seedDefaults(db) {
         ts
       );
     }
+  }
+
+  // Seed Unified Billing entities (products, currencies, payment_providers, coupons, currency prices)
+  if (db.prepare("SELECT COUNT(*) AS count FROM products").get().count === 0) {
+    db.prepare(`
+      INSERT INTO products (id, slug, name, tagline, is_active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      "prod_archoncorex",
+      "archoncorex",
+      "ArchonCoreX",
+      "AI Agent Security & Deterministic Authorization Platform",
+      ts,
+      ts
+    );
+  }
+
+  if (db.prepare("SELECT COUNT(*) AS count FROM currencies").get().count === 0) {
+    const insCur = db.prepare(`
+      INSERT INTO currencies (code, name, symbol, minor_unit_factor, is_active, razorpay_supported, stripe_supported)
+      VALUES (?, ?, ?, 100, 1, ?, ?)
+    `);
+    insCur.run("INR", "Indian Rupee", "₹", 1, 1);
+    insCur.run("USD", "US Dollar", "$", 0, 1);
+    insCur.run("EUR", "Euro", "€", 0, 1);
+    insCur.run("GBP", "British Pound", "£", 0, 1);
+  }
+
+  if (db.prepare("SELECT COUNT(*) AS count FROM payment_providers").get().count === 0) {
+    const insProv = db.prepare(`
+      INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    insProv.run("razorpay", "Razorpay", 1, process.env.PAYMENT_MODE === "live" ? "live" : "test", 1, JSON.stringify(["INR"]), ts);
+    const stripeVerified = process.env.STRIPE_ACCOUNT_VERIFIED === "true" ? 1 : 0;
+    insProv.run("stripe", "Stripe", stripeVerified, "test", stripeVerified, JSON.stringify(["USD", "EUR", "GBP", "INR"]), ts);
+    const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
+    insProv.run("paypal", "PayPal", paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+  } else {
+    const hasPaypal = db.prepare("SELECT id FROM payment_providers WHERE id = 'paypal'").get();
+    if (!hasPaypal) {
+      const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
+      db.prepare(`
+        INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
+        VALUES ('paypal', 'PayPal', ?, ?, ?, ?, ?)
+      `).run(paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+    }
+  }
+
+  // Seed multi-currency pricing JSON on plans if empty
+  const currencyMatrix = {
+    developer: { USD: { monthly: 25, annual: 250 }, EUR: { monthly: 23, annual: 230 }, GBP: { monthly: 20, annual: 200 } },
+    "startup-team": { USD: { monthly: 120, annual: 1200 }, EUR: { monthly: 110, annual: 1100 }, GBP: { monthly: 95, annual: 950 } },
+    business: { USD: { monthly: 420, annual: 4200 }, EUR: { monthly: 390, annual: 3900 }, GBP: { monthly: 330, annual: 3300 } }
+  };
+  for (const [slug, prices] of Object.entries(currencyMatrix)) {
+    const row = db.prepare("SELECT currency_prices_json FROM plans WHERE slug = ?").get(slug);
+    if (row && (!row.currency_prices_json || row.currency_prices_json === "{}")) {
+      db.prepare("UPDATE plans SET currency_prices_json = ? WHERE slug = ?").run(JSON.stringify(prices), slug);
+    }
+  }
+
+  if (db.prepare("SELECT COUNT(*) AS count FROM coupons").get().count === 0) {
+    db.prepare(`
+      INSERT INTO coupons (id, code, discount_type, discount_value, currency_code, max_redemptions, is_active, created_at)
+      VALUES (?, 'PILOT20', 'percent', 20, 'INR', 100, 1, ?)
+    `).run("cpn_pilot20", ts);
   }
 }
 

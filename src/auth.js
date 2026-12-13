@@ -24,11 +24,41 @@ function sanitizeUser(user) {
     email: user.email,
     name: user.name,
     company: user.company,
+    country: user.country || "IN",
+    preferred_currency: user.preferred_currency || "INR",
+    billing_address: user.billing_address || "",
+    tax_id: user.tax_id || "",
     role: user.role,
     status: user.status,
     email_verified: Boolean(user.email_verified),
     created_at: user.created_at
   };
+}
+
+function updateCustomerProfile(db, user, body, ipAddress = "") {
+  const name = cleanString(body.name, 120) || user.name;
+  const company = cleanString(body.company, 140);
+  const country = cleanString(body.country, 8).toUpperCase() || user.country || "IN";
+  const currency = cleanString(body.preferred_currency, 8).toUpperCase() || user.preferred_currency || "INR";
+  const billingAddress = cleanString(body.billing_address, 300);
+  const taxId = cleanString(body.tax_id, 64);
+
+  db.prepare(`
+    UPDATE users
+    SET name = ?, company = ?, country = ?, preferred_currency = ?, billing_address = ?, tax_id = ?, updated_at = ?
+    WHERE id = ?
+  `).run(name, company, country, currency, billingAddress, taxId, nowIso(), user.id);
+
+  recordAudit(db, {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "customer.profile_updated",
+    targetType: "user",
+    targetId: user.id,
+    ipAddress
+  });
+
+  return { status: 200, user: sanitizeUser(db.prepare("SELECT * FROM users WHERE id = ?").get(user.id)) };
 }
 
 function createSession(db, userId, ipAddress = "", userAgent = "") {
@@ -279,8 +309,9 @@ function getActiveSubscription(db, userId) {
   // Enforce expiration dynamically if current_period_end has passed
   if (sub.status === "active" && sub.current_period_end) {
     if (new Date(sub.current_period_end).getTime() <= Date.now()) {
-      db.prepare("UPDATE subscriptions SET status = 'expired', updated_at = ? WHERE id = ?")
-        .run(nowIso(), sub.id);
+      const ts = nowIso();
+      db.prepare("UPDATE subscriptions SET status = 'expired', updated_at = ? WHERE id = ?").run(ts, sub.id);
+      db.prepare("UPDATE entitlements SET status = 'expired', updated_at = ? WHERE subscription_id = ?").run(ts, sub.id);
       sub.status = "expired";
     }
   }
@@ -289,6 +320,7 @@ function getActiveSubscription(db, userId) {
 
 function getCustomerDashboard(db, user) {
   const subscription = getActiveSubscription(db, user.id);
+  const entitlement = db.prepare("SELECT * FROM entitlements WHERE user_id = ? AND product_id = 'prod_archoncorex'").get(user.id) || null;
   const payments = db.prepare(`
     SELECT p.*, pl.name AS plan_name
     FROM payments p
@@ -297,6 +329,17 @@ function getCustomerDashboard(db, user) {
     ORDER BY p.created_at DESC
     LIMIT 25
   `).all(user.id);
+
+  const transactions = db.prepare(`
+    SELECT t.*, o.plan_id, o.billing_cycle, o.total_minor, o.subtotal_minor, o.discount_minor, o.tax_minor
+    FROM transactions t
+    JOIN orders o ON o.id = t.order_id
+    WHERE t.user_id = ?
+    ORDER BY t.created_at DESC
+    LIMIT 25
+  `).all(user.id);
+
+  const refunds = db.prepare("SELECT * FROM refunds WHERE user_id = ? ORDER BY created_at DESC LIMIT 25").all(user.id);
 
   const invoices = db.prepare(`
     SELECT * FROM invoices WHERE user_id = ? ORDER BY issued_at DESC LIMIT 25
@@ -321,17 +364,32 @@ function getCustomerDashboard(db, user) {
     SELECT * FROM support_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 25
   `).all(user.id);
 
+  const subscriptionEvents = subscription
+    ? db.prepare("SELECT * FROM subscription_events WHERE subscription_id = ? ORDER BY created_at DESC LIMIT 25").all(subscription.id)
+    : [];
+
+  const activeSessions = db.prepare(`
+    SELECT id, ip_address, user_agent, expires_at, created_at FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10
+  `).all(user.id);
+
   return {
     user: sanitizeUser(user),
     subscription,
+    entitlement,
     usage: {
       monthly_calls: monthlyUsage,
-      monthly_limit: subscription && subscription.status === "active" ? subscription.api_limit_monthly : 0
+      monthly_limit: entitlement && ["active", "trialing", "grace_period"].includes(entitlement.status)
+        ? entitlement.api_limit_monthly
+        : (subscription && subscription.status === "active" ? subscription.api_limit_monthly : 0)
     },
     payments,
+    transactions,
+    refunds,
     invoices,
     apiKeys,
-    supportRequests
+    supportRequests,
+    subscriptionEvents,
+    activeSessions
   };
 }
 
@@ -365,6 +423,7 @@ function createSupportRequest(db, user, { subject, category, priority, message }
 
 module.exports = {
   sanitizeUser,
+  updateCustomerProfile,
   getSessionUser,
   registerUser,
   loginUser,

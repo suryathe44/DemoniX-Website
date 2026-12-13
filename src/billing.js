@@ -1,164 +1,284 @@
 "use strict";
 
-const { cleanString, generateId, hmacSha256Hex, nowIso, safeEqualHex } = require("./security");
+const { cleanString, generateId, nowIso, sha256 } = require("./security");
 const { recordAudit } = require("./db");
+const { RazorpayAdapter } = require("./payments/razorpayAdapter");
+const { StripeAdapter } = require("./payments/stripeAdapter");
+const { PayPalAdapter } = require("./payments/paypalAdapter");
+const { selectPaymentProvider } = require("./payments/router");
+const { getBusinessInfo } = require("./invoices");
+const { sendTransactionalEmail } = require("./notifications");
 
-function getPaymentConfig() {
-  return {
-    gateway: process.env.PAYMENT_GATEWAY === "stripe" ? "stripe" : "razorpay",
-    mode: process.env.PAYMENT_MODE === "live" ? "live" : "test",
-    razorpayKeyId: process.env.RAZORPAY_KEY_ID || "",
-    razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || "",
-    razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || "dev-razorpay-webhook-secret-change-me",
-    stripeSecretKey: process.env.STRIPE_SECRET_KEY || "",
-    stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || "dev-stripe-webhook-secret-change-me"
-  };
+const defaultAdapters = {
+  razorpay: new RazorpayAdapter(),
+  stripe: new StripeAdapter(),
+  paypal: new PayPalAdapter()
+};
+
+function getGracePeriodDays() {
+  return Math.max(0, Number(process.env.GRACE_PERIOD_DAYS || 7));
 }
 
-async function createGatewayOrder({ amountInr, receiptId, gateway }) {
-  const cfg = getPaymentConfig();
-  const amountPaise = amountInr * 100;
+function getPlanAmountMinor(plan, billingCycle, currency) {
+  const cycle = billingCycle === "annual" ? "annual" : "monthly";
+  const cur = String(currency || "INR").toUpperCase();
+  if (cur === "INR") {
+    const major = cycle === "annual" ? plan.price_annual_inr : plan.price_monthly_inr;
+    return Math.round(Number(major || 0) * 100);
+  }
+  const map = JSON.parse(plan.currency_prices_json || "{}");
+  const entry = map[cur];
+  if (!entry || !entry[cycle]) return 0;
+  return Math.round(Number(entry[cycle]) * 100);
+}
 
-  if (gateway === "razorpay" && cfg.razorpayKeyId && cfg.razorpayKeySecret) {
-    const auth = Buffer.from(`${cfg.razorpayKeyId}:${cfg.razorpayKeySecret}`).toString("base64");
-    const response = await fetch("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${auth}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        amount: amountPaise,
-        currency: "INR",
-        receipt: receiptId
-      })
-    });
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`Razorpay order creation failed: ${response.status} ${errText.slice(0, 200)}`);
-    }
-    const order = await response.json();
-    return {
-      orderId: order.id,
-      keyId: cfg.razorpayKeyId,
-      mode: cfg.mode,
-      providerConfigured: true
-    };
+function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "INR", couponCode = "" }) {
+  const subtotalMinor = getPlanAmountMinor(plan, billingCycle, currency);
+  if (subtotalMinor <= 0) {
+    return { error: `No pricing configured for ${plan.name} in ${currency}.`, status: 400 };
   }
 
-  // Test sandbox mode (no live gateway keys configured)
+  let discountMinor = 0;
+  let coupon = null;
+  const cleanCode = cleanString(couponCode, 40).toUpperCase();
+  if (cleanCode) {
+    coupon = db.prepare("SELECT * FROM coupons WHERE code = ? AND is_active = 1").get(cleanCode);
+    if (!coupon) {
+      return { error: "Invalid or inactive coupon code.", status: 400 };
+    }
+    if (coupon.valid_until && new Date(coupon.valid_until).getTime() <= Date.now()) {
+      return { error: "Coupon has expired.", status: 400 };
+    }
+    if (coupon.max_redemptions > 0 && coupon.redemptions_count >= coupon.max_redemptions) {
+      return { error: "Coupon redemption limit reached.", status: 400 };
+    }
+    if (coupon.discount_type === "percent") {
+      discountMinor = Math.round((subtotalMinor * coupon.discount_value) / 100);
+    } else if (coupon.discount_type === "fixed") {
+      if (coupon.currency_code !== currency) {
+        return { error: `Coupon ${cleanCode} is only valid for ${coupon.currency_code}.`, status: 400 };
+      }
+      discountMinor = Math.min(subtotalMinor, coupon.discount_value * 100);
+    }
+  }
+
+  const taxableMinor = Math.max(0, subtotalMinor - discountMinor);
+  const taxBps = Number(plan.tax_rate_bps !== undefined ? plan.tax_rate_bps : (process.env.DEFAULT_TAX_RATE_BPS || 0));
+  const taxMinor = Math.round((taxableMinor * taxBps) / 10000);
+  const totalMinor = taxableMinor + taxMinor;
+
   return {
-    orderId: `order_sbx_${generateId("ord").slice(4)}`,
-    keyId: cfg.razorpayKeyId || "rzp_test_sandbox",
-    mode: "test",
-    providerConfigured: false
+    subtotalMinor,
+    discountMinor,
+    taxMinor,
+    totalMinor,
+    coupon
   };
 }
 
-async function createCheckoutOrder(db, user, { planSlug, billingCycle = "monthly", gateway }, ipAddress = "") {
+function recordSubscriptionEvent(db, { subscriptionId, fromState, toState, reason = "", providerEventId = "" }) {
+  db.prepare(`
+    INSERT INTO subscription_events (id, subscription_id, from_state, to_state, reason, provider_event_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(generateId("sev"), subscriptionId, fromState || "none", toState, reason, providerEventId, nowIso());
+}
+
+function syncEntitlement(db, subscription, plan) {
+  const ts = nowIso();
+  let entStatus = "pending";
+  if (subscription.status === "active") entStatus = "active";
+  else if (subscription.status === "trialing") entStatus = "trialing";
+  else if (subscription.status === "past_due") {
+    entStatus = subscription.grace_until && new Date(subscription.grace_until).getTime() > Date.now()
+      ? "grace_period"
+      : "expired";
+  } else if (subscription.status === "suspended" || subscription.status === "paused") entStatus = "suspended";
+  else if (subscription.status === "cancelled" || subscription.status === "expired") entStatus = "expired";
+
+  const productId = subscription.product_id || "prod_archoncorex";
+  const existing = db.prepare("SELECT id FROM entitlements WHERE user_id = ? AND product_id = ?").get(subscription.user_id, productId);
+  if (existing) {
+    db.prepare(`
+      UPDATE entitlements
+      SET subscription_id = ?, plan_id = ?, status = ?, api_limit_monthly = ?, max_agents = ?,
+          max_users = ?, audit_retention_days = ?, includes_standard_updates = ?,
+          grace_until = ?, valid_until = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      subscription.id, plan.id, entStatus, plan.api_limit_monthly, plan.max_agents,
+      plan.max_users, plan.audit_retention_days, plan.includes_standard_updates,
+      subscription.grace_until || null, subscription.current_period_end || null, ts, existing.id
+    );
+  } else {
+    db.prepare(`
+      INSERT INTO entitlements (
+        id, user_id, product_id, subscription_id, plan_id, status, api_limit_monthly,
+        max_agents, max_users, audit_retention_days, includes_standard_updates, grace_until, valid_until, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      generateId("ent"), subscription.user_id, productId, subscription.id, plan.id, entStatus,
+      plan.api_limit_monthly, plan.max_agents, plan.max_users, plan.audit_retention_days,
+      plan.includes_standard_updates, subscription.grace_until || null, subscription.current_period_end || null, ts
+    );
+  }
+}
+
+async function createCheckoutOrder(
+  db,
+  user,
+  { planSlug, billingCycle = "monthly", currency, provider: requestedProvider = null, couponCode = "", idempotencyKey = "" },
+  ipAddress = "",
+  adapters = defaultAdapters
+) {
   const cycle = billingCycle === "annual" ? "annual" : "monthly";
-  const cfg = getPaymentConfig();
-  const selectedGateway = gateway === "stripe" || gateway === "razorpay" ? gateway : cfg.gateway;
+  const curCode = String(currency || user.preferred_currency || "INR").toUpperCase();
+  const cleanIdem = cleanString(idempotencyKey, 100);
+
+  if (cleanIdem) {
+    const existingOrder = db.prepare("SELECT * FROM orders WHERE idempotency_key = ? AND user_id = ?").get(cleanIdem, user.id);
+    if (existingOrder) {
+      const existingPlan = db.prepare("SELECT * FROM plans WHERE id = ?").get(existingOrder.plan_id);
+      return {
+        status: 200,
+        idempotent: true,
+        checkout: {
+          orderId: existingOrder.id,
+          providerOrderId: existingOrder.provider_order_id,
+          checkoutUrl: existingOrder.provider_checkout_url,
+          planSlug: existingPlan ? existingPlan.slug : planSlug,
+          planName: existingPlan ? existingPlan.name : "",
+          billingCycle: existingOrder.billing_cycle,
+          currency: existingOrder.currency,
+          subtotalMinor: existingOrder.subtotal_minor,
+          discountMinor: existingOrder.discount_minor,
+          taxMinor: existingOrder.tax_minor,
+          totalMinor: existingOrder.total_minor,
+          amountInr: Math.round(existingOrder.total_minor / 100),
+          provider: existingOrder.provider,
+          gateway: existingOrder.provider,
+          mode: process.env.PAYMENT_MODE === "live" ? "live" : "test"
+        }
+      };
+    }
+  }
 
   const plan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(cleanString(planSlug, 64));
-  if (!plan) {
-    return { error: "Selected plan not found or inactive.", status: 404 };
-  }
+  if (!plan) return { error: "Selected plan not found or inactive.", status: 404 };
   if (plan.is_custom_pricing) {
-    return { error: "Enterprise plans require custom annual pricing. Please submit an inquiry on /enterprise.", status: 400 };
+    return { error: "Enterprise plans require custom pricing. Please submit an inquiry on /enterprise.", status: 400 };
   }
 
-  const amountInr = cycle === "annual" ? plan.price_annual_inr : plan.price_monthly_inr;
-  if (!amountInr || amountInr <= 0) {
-    return { error: "Invalid plan pricing configuration.", status: 400 };
-  }
+  const route = selectPaymentProvider(db, {
+    currency: curCode,
+    country: user.country || "IN",
+    requestedProvider
+  });
+  if (route.error) return route;
+
+  const pricing = calculatePlanPrice(db, { plan, billingCycle: cycle, currency: curCode, couponCode });
+  if (pricing.error) return pricing;
 
   const ts = nowIso();
+  const orderId = generateId("ord");
   const subId = generateId("sub");
-  const payId = generateId("pay");
+  const txId = generateId("txn");
+  const adapter = adapters[route.provider];
 
   let gatewayOrder;
   try {
-    gatewayOrder = await createGatewayOrder({
-      amountInr,
-      receiptId: payId,
-      gateway: selectedGateway
+    gatewayOrder = await adapter.createOrder({
+      orderId,
+      planName: plan.name,
+      billingCycle: cycle,
+      amountMinor: pricing.totalMinor,
+      currency: curCode,
+      customerEmail: user.email,
+      notes: { internal_order_id: orderId, user_id: user.id, plan: plan.slug }
     });
   } catch (err) {
-    return { error: err.message, status: 502 };
+    return { error: `Payment provider error: ${err.message}`, status: 502 };
   }
 
-  db.prepare(`
-    INSERT INTO subscriptions (
-      id, user_id, plan_id, billing_cycle, status, gateway, gateway_subscription_id, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 'pending_payment', ?, ?, ?, ?)
-  `).run(subId, user.id, plan.id, cycle, selectedGateway, gatewayOrder.orderId, ts, ts);
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    db.prepare(`
+      INSERT INTO orders (
+        id, idempotency_key, user_id, product_id, plan_id, billing_cycle, currency,
+        subtotal_minor, discount_minor, tax_minor, total_minor, coupon_id,
+        provider, provider_order_id, provider_checkout_url, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).run(
+      orderId, cleanIdem || null, user.id, plan.product_id || "prod_archoncorex", plan.id, cycle, curCode,
+      pricing.subtotalMinor, pricing.discountMinor, pricing.taxMinor, pricing.totalMinor,
+      pricing.coupon ? pricing.coupon.id : null,
+      route.provider, gatewayOrder.providerOrderId, gatewayOrder.checkoutUrl || "", ts, ts
+    );
 
-  db.prepare(`
-    INSERT INTO payments (
-      id, user_id, subscription_id, plan_id, gateway, gateway_order_id, amount_inr, currency, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'created', ?, ?)
-  `).run(payId, user.id, subId, plan.id, selectedGateway, gatewayOrder.orderId, amountInr, ts, ts);
+    db.prepare(`
+      INSERT INTO subscriptions (
+        id, user_id, product_id, plan_id, billing_cycle, currency, status, gateway, gateway_subscription_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+    `).run(subId, user.id, plan.product_id || "prod_archoncorex", plan.id, cycle, curCode, route.provider, gatewayOrder.providerOrderId, ts, ts);
+
+    recordSubscriptionEvent(db, { subscriptionId: subId, fromState: "none", toState: "pending", reason: "Checkout order created" });
+
+    db.prepare(`
+      INSERT INTO transactions (
+        id, order_id, user_id, subscription_id, provider, amount_minor, currency, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'created', ?, ?)
+    `).run(txId, orderId, user.id, subId, route.provider, pricing.totalMinor, curCode, ts, ts);
+
+    // Keep legacy payments table synced for portal compatibility
+    db.prepare(`
+      INSERT INTO payments (
+        id, user_id, subscription_id, plan_id, gateway, gateway_order_id, amount_inr, currency, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'created', ?, ?)
+    `).run(txId, user.id, subId, plan.id, route.provider, gatewayOrder.providerOrderId, Math.round(pricing.totalMinor / 100), curCode, ts, ts);
+
+    if (pricing.coupon) {
+      db.prepare("UPDATE coupons SET redemptions_count = redemptions_count + 1 WHERE id = ?").run(pricing.coupon.id);
+    }
+
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
 
   recordAudit(db, {
     actorUserId: user.id,
     actorEmail: user.email,
     action: "checkout.order_created",
-    targetType: "payment",
-    targetId: payId,
-    metadata: { plan: plan.slug, billing_cycle: cycle, amount_inr: amountInr, gateway: selectedGateway },
+    targetType: "order",
+    targetId: orderId,
+    metadata: { plan: plan.slug, billing_cycle: cycle, currency: curCode, total_minor: pricing.totalMinor, provider: route.provider },
     ipAddress
   });
 
   return {
     status: 201,
     checkout: {
+      orderId,
       subscriptionId: subId,
-      paymentId: payId,
-      orderId: gatewayOrder.orderId,
+      transactionId: txId,
+      providerOrderId: gatewayOrder.providerOrderId,
+      checkoutUrl: gatewayOrder.checkoutUrl || "",
       planSlug: plan.slug,
       planName: plan.name,
       billingCycle: cycle,
-      amountInr,
-      currency: "INR",
-      gateway: selectedGateway,
+      currency: curCode,
+      subtotalMinor: pricing.subtotalMinor,
+      discountMinor: pricing.discountMinor,
+      taxMinor: pricing.taxMinor,
+      totalMinor: pricing.totalMinor,
+      amountInr: Math.round(pricing.totalMinor / 100),
+      provider: route.provider,
+      gateway: route.provider,
       mode: gatewayOrder.mode,
       providerConfigured: gatewayOrder.providerConfigured,
       keyId: gatewayOrder.keyId
     }
   };
-}
-
-function verifyCheckoutSignature({ orderId, paymentId, signature }) {
-  const cfg = getPaymentConfig();
-  const secret = cfg.razorpayKeySecret || cfg.razorpayWebhookSecret;
-  if (!orderId || !paymentId || !signature) return false;
-  const expected = hmacSha256Hex(secret, `${orderId}|${paymentId}`);
-  return safeEqualHex(expected, String(signature).trim());
-}
-
-function verifyWebhookSignature(gateway, rawBody, headers) {
-  const cfg = getPaymentConfig();
-  if (gateway === "razorpay") {
-    const sig = headers["x-razorpay-signature"];
-    if (!sig) return false;
-    const expected = hmacSha256Hex(cfg.razorpayWebhookSecret, rawBody);
-    return safeEqualHex(expected, String(sig).trim());
-  }
-  if (gateway === "stripe") {
-    const sigHeader = headers["stripe-signature"];
-    if (!sigHeader || typeof sigHeader !== "string") return false;
-    const parts = Object.fromEntries(
-      sigHeader.split(",").map((kv) => {
-        const [k, v] = kv.split("=");
-        return [k && k.trim(), v && v.trim()];
-      })
-    );
-    if (!parts.t || !parts.v1) return false;
-    const expected = hmacSha256Hex(cfg.stripeWebhookSecret, `${parts.t}.${rawBody}`);
-    return safeEqualHex(expected, parts.v1);
-  }
-  return false;
 }
 
 function nextInvoiceNumber(db) {
@@ -169,81 +289,136 @@ function nextInvoiceNumber(db) {
 
 function activateSubscriptionFromVerifiedPayment(
   db,
-  { orderId, paymentId, eventType = "payment.captured", verifiedViaWebhook = false },
+  { providerOrderId, internalOrderId = null, providerPaymentId, eventType = "payment.captured", providerEventId = "", verifiedViaWebhook = false },
   ipAddress = ""
 ) {
-  const payment = db.prepare("SELECT * FROM payments WHERE gateway_order_id = ?").get(orderId);
-  if (!payment) {
-    return { error: "Payment order not found.", status: 404 };
-  }
+  const order = internalOrderId
+    ? db.prepare("SELECT * FROM orders WHERE id = ?").get(internalOrderId)
+    : db.prepare("SELECT * FROM orders WHERE provider_order_id = ?").get(providerOrderId);
 
-  const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(payment.subscription_id);
-  if (!sub) {
-    return { error: "Subscription not found.", status: 404 };
-  }
+  if (!order) return { error: "Order not found.", status: 404 };
 
-  // Idempotent if already captured
-  if (payment.status === "captured" && sub.status === "active") {
-    if (verifiedViaWebhook && !payment.verified_via_webhook) {
-      db.prepare("UPDATE payments SET verified_via_webhook = 1, raw_event_type = ?, updated_at = ? WHERE id = ?")
-        .run(eventType, nowIso(), payment.id);
-    }
-    const existingInvoice = db.prepare("SELECT * FROM invoices WHERE payment_id = ?").get(payment.id);
+  const tx = db.prepare("SELECT * FROM transactions WHERE order_id = ? ORDER BY created_at DESC LIMIT 1").get(order.id);
+  const sub = tx ? db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(tx.subscription_id) : null;
+  if (!tx || !sub) return { error: "Transaction or subscription not found.", status: 404 };
+
+  // Idempotent if already captured and active
+  if (tx.status === "captured" && sub.status === "active") {
+    const existingInvoice = db.prepare("SELECT * FROM invoices WHERE order_id = ? OR payment_id = ?").get(order.id, tx.id);
     return { status: 200, activated: true, idempotent: true, subscription: sub, invoice: existingInvoice };
   }
 
+  const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(order.plan_id);
+  const user = db.prepare("SELECT * FROM users WHERE id = ?").get(order.user_id);
   const ts = nowIso();
   const start = new Date();
   const days = sub.billing_cycle === "annual" ? 365 : 30;
-  const end = new Date(start.getTime() + days * 86400_000);
   const periodStart = start.toISOString();
-  const periodEnd = end.toISOString();
+  const periodEnd = new Date(start.getTime() + days * 86400_000).toISOString();
 
-  db.prepare(`
-    UPDATE payments
-    SET status = 'captured',
-        gateway_payment_id = ?,
-        verified_via_webhook = CASE WHEN ? = 1 THEN 1 ELSE verified_via_webhook END,
-        raw_event_type = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(paymentId, verifiedViaWebhook ? 1 : 0, eventType, ts, payment.id);
+  db.exec("BEGIN IMMEDIATE;");
+  let invoice;
+  try {
+    db.prepare("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?").run(ts, order.id);
 
-  // Expire any older active subscriptions for this user before activating the new one
-  db.prepare(`
-    UPDATE subscriptions SET status = 'expired', updated_at = ?
-    WHERE user_id = ? AND id != ? AND status = 'active'
-  `).run(ts, sub.user_id, sub.id);
-
-  db.prepare(`
-    UPDATE subscriptions
-    SET status = 'active',
-        current_period_start = ?,
-        current_period_end = ?,
-        cancel_at_period_end = 0,
-        updated_at = ?
-    WHERE id = ?
-  `).run(periodStart, periodEnd, ts, sub.id);
-
-  let invoice = db.prepare("SELECT * FROM invoices WHERE payment_id = ?").get(payment.id);
-  if (!invoice) {
-    const invId = generateId("inv");
-    const invNum = nextInvoiceNumber(db);
     db.prepare(`
-      INSERT INTO invoices (
-        id, invoice_number, user_id, subscription_id, payment_id, amount_inr, currency, status,
-        billing_period_start, billing_period_end, issued_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'INR', 'paid', ?, ?, ?)
-    `).run(invId, invNum, sub.user_id, sub.id, payment.id, payment.amount_inr, periodStart, periodEnd, ts);
-    invoice = db.prepare("SELECT * FROM invoices WHERE id = ?").get(invId);
+      UPDATE transactions
+      SET status = 'captured', provider_payment_id = ?, verified_via_webhook = CASE WHEN ? = 1 THEN 1 ELSE verified_via_webhook END, updated_at = ?
+      WHERE id = ?
+    `).run(providerPaymentId, verifiedViaWebhook ? 1 : 0, ts, tx.id);
+
+    db.prepare(`
+      UPDATE payments
+      SET status = 'captured', gateway_payment_id = ?, verified_via_webhook = CASE WHEN ? = 1 THEN 1 ELSE verified_via_webhook END, raw_event_type = ?, updated_at = ?
+      WHERE id = ?
+    `).run(providerPaymentId, verifiedViaWebhook ? 1 : 0, eventType, ts, tx.id);
+
+    // Expire older active subscriptions for this user
+    const oldSubs = db.prepare("SELECT id, status FROM subscriptions WHERE user_id = ? AND id != ? AND status IN ('active', 'trialing', 'past_due')").all(sub.user_id, sub.id);
+    for (const old of oldSubs) {
+      db.prepare("UPDATE subscriptions SET status = 'expired', updated_at = ? WHERE id = ?").run(ts, old.id);
+      recordSubscriptionEvent(db, { subscriptionId: old.id, fromState: old.status, toState: "expired", reason: "Replaced by new subscription" });
+    }
+
+    const prevState = sub.status;
+    db.prepare(`
+      UPDATE subscriptions
+      SET status = 'active', current_period_start = ?, current_period_end = ?, grace_until = NULL, cancel_at_period_end = 0, updated_at = ?
+      WHERE id = ?
+    `).run(periodStart, periodEnd, ts, sub.id);
+
+    recordSubscriptionEvent(db, {
+      subscriptionId: sub.id,
+      fromState: prevState,
+      toState: "active",
+      reason: eventType,
+      providerEventId
+    });
+
+    const updatedSub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id);
+    syncEntitlement(db, updatedSub, plan);
+
+    invoice = db.prepare("SELECT * FROM invoices WHERE payment_id = ?").get(tx.id);
+    if (!invoice) {
+      const invId = generateId("inv");
+      const invNum = nextInvoiceNumber(db);
+      const bizInfo = JSON.stringify(getBusinessInfo());
+      const custInfo = JSON.stringify({
+        name: user.name,
+        email: user.email,
+        company: user.company,
+        address: user.billing_address,
+        tax_id: user.tax_id,
+        country: user.country
+      });
+      db.prepare(`
+        INSERT INTO invoices (
+          id, invoice_number, user_id, subscription_id, payment_id, order_id, transaction_id, provider,
+          amount_inr, currency, subtotal_minor, discount_minor, tax_minor, business_info_json, customer_billing_json,
+          status, billing_period_start, billing_period_end, issued_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)
+      `).run(
+        invId, invNum, sub.user_id, sub.id, tx.id, order.id, tx.id, order.provider,
+        Math.round(order.total_minor / 100), order.currency,
+        order.subtotal_minor, order.discount_minor, order.tax_minor, bizInfo, custInfo,
+        periodStart, periodEnd, ts
+      );
+      invoice = db.prepare("SELECT * FROM invoices WHERE id = ?").get(invId);
+    }
+
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
   }
+
+  const amountDisplay = `${order.currency} ${(order.total_minor / 100).toFixed(2)}`;
+  sendTransactionalEmail(db, {
+    userId: user.id,
+    toEmail: user.email,
+    templateKey: "payment_succeeded",
+    context: { orderId: order.id, amountDisplay, provider: order.provider, paymentId: providerPaymentId }
+  });
+  sendTransactionalEmail(db, {
+    userId: user.id,
+    toEmail: user.email,
+    templateKey: "subscription_activated",
+    context: { planName: plan.name, billingCycle: sub.billing_cycle, periodEnd: periodEnd.slice(0, 10) }
+  });
+  sendTransactionalEmail(db, {
+    userId: user.id,
+    toEmail: user.email,
+    templateKey: "invoice_generated",
+    context: { invoiceNumber: invoice.invoice_number, amountDisplay }
+  });
 
   recordAudit(db, {
     actorUserId: sub.user_id,
+    actorEmail: user.email,
     action: "subscription.activated",
     targetType: "subscription",
     targetId: sub.id,
-    metadata: { order_id: orderId, payment_id: paymentId, verified_via_webhook: verifiedViaWebhook },
+    metadata: { order_id: order.id, provider: order.provider, provider_payment_id: providerPaymentId, verified_via_webhook: verifiedViaWebhook },
     ipAddress
   });
 
@@ -255,88 +430,542 @@ function activateSubscriptionFromVerifiedPayment(
   };
 }
 
-function handleFailedPayment(db, { orderId, paymentId = "", reason = "Payment failed", eventType = "payment.failed" }) {
-  const payment = db.prepare("SELECT * FROM payments WHERE gateway_order_id = ?").get(orderId);
-  if (!payment) return { error: "Payment order not found.", status: 404 };
+function handleFailedPayment(db, { providerOrderId, internalOrderId = null, providerPaymentId = "", reason = "Payment failed", eventType = "payment.failed", providerEventId = "" }) {
+  const order = internalOrderId
+    ? db.prepare("SELECT * FROM orders WHERE id = ?").get(internalOrderId)
+    : db.prepare("SELECT * FROM orders WHERE provider_order_id = ?").get(providerOrderId);
+  if (!order) return { error: "Order not found.", status: 404 };
 
+  const tx = db.prepare("SELECT * FROM transactions WHERE order_id = ? ORDER BY created_at DESC LIMIT 1").get(order.id);
+  const sub = tx ? db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(tx.subscription_id) : null;
+  const user = db.prepare("SELECT * FROM users WHERE id = ?").get(order.user_id);
   const ts = nowIso();
-  db.prepare(`
-    UPDATE payments
-    SET status = 'failed', gateway_payment_id = COALESCE(NULLIF(?, ''), gateway_payment_id),
-        failure_reason = ?, raw_event_type = ?, updated_at = ?
-    WHERE id = ?
-  `).run(paymentId, cleanString(reason, 250), eventType, ts, payment.id);
+  const graceUntil = new Date(Date.now() + getGracePeriodDays() * 86400_000).toISOString();
 
-  db.prepare(`
-    UPDATE subscriptions SET status = 'past_due', updated_at = ? WHERE id = ? AND status != 'active'
-  `).run(ts, payment.subscription_id);
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    // Out-of-order guard: do not downgrade an already paid order
+    if (order.status !== "paid") {
+      db.prepare("UPDATE orders SET status = 'failed', updated_at = ? WHERE id = ?").run(ts, order.id);
+    }
+    if (tx && tx.status !== "captured") {
+      db.prepare(`
+        UPDATE transactions
+        SET status = 'failed', provider_payment_id = COALESCE(NULLIF(?, ''), provider_payment_id), failure_reason = ?, updated_at = ?
+        WHERE id = ?
+      `).run(providerPaymentId, cleanString(reason, 250), ts, tx.id);
+      db.prepare(`
+        UPDATE payments SET status = 'failed', failure_reason = ?, raw_event_type = ?, updated_at = ? WHERE id = ?
+      `).run(cleanString(reason, 250), eventType, ts, tx.id);
+    }
+    if (sub && sub.status !== "active") {
+      const prev = sub.status;
+      db.prepare("UPDATE subscriptions SET status = 'past_due', grace_until = ?, updated_at = ? WHERE id = ?").run(graceUntil, ts, sub.id);
+      recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: "past_due", reason, providerEventId });
+      const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+      syncEntitlement(db, db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id), plan);
+    }
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+
+  if (user) {
+    sendTransactionalEmail(db, {
+      userId: user.id,
+      toEmail: user.email,
+      templateKey: "payment_failed",
+      context: { orderId: order.id, provider: order.provider, reason }
+    });
+  }
 
   recordAudit(db, {
-    actorUserId: payment.user_id,
+    actorUserId: order.user_id,
     action: "payment.failed",
-    targetType: "payment",
-    targetId: payment.id,
-    metadata: { order_id: orderId, reason }
+    targetType: "order",
+    targetId: order.id,
+    metadata: { provider: order.provider, reason }
   });
 
   return { status: 200, recorded: true };
 }
 
-function handleRefundEvent(db, { paymentId, refundStatus = "processed", eventType = "refund.processed" }) {
-  const payment = db.prepare("SELECT * FROM payments WHERE gateway_payment_id = ? OR id = ?").get(paymentId, paymentId);
-  if (!payment) return { error: "Payment not found.", status: 404 };
+function handleRefundConfirmed(db, { providerPaymentId, providerRefundId = "", eventType = "refund.processed", providerEventId = "" }) {
+  const tx = db.prepare("SELECT * FROM transactions WHERE provider_payment_id = ? OR id = ?").get(providerPaymentId, providerPaymentId);
+  if (!tx) return { error: "Transaction not found.", status: 404 };
 
+  const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(tx.subscription_id);
+  const user = db.prepare("SELECT * FROM users WHERE id = ?").get(tx.user_id);
   const ts = nowIso();
-  const nextPayStatus = refundStatus === "processed" ? "refunded" : payment.status;
-  db.prepare(`
-    UPDATE payments SET status = ?, refund_status = ?, raw_event_type = ?, updated_at = ? WHERE id = ?
-  `).run(nextPayStatus, refundStatus, eventType, ts, payment.id);
 
-  if (refundStatus === "processed") {
-    db.prepare("UPDATE invoices SET status = 'refunded' WHERE payment_id = ?").run(payment.id);
-    db.prepare("UPDATE subscriptions SET status = 'canceled', updated_at = ? WHERE id = ?").run(ts, payment.subscription_id);
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    db.prepare("UPDATE transactions SET status = 'refunded', updated_at = ? WHERE id = ?").run(ts, tx.id);
+    db.prepare("UPDATE payments SET status = 'refunded', refund_status = 'processed', raw_event_type = ?, updated_at = ? WHERE id = ?")
+      .run(eventType, ts, tx.id);
+    db.prepare("UPDATE invoices SET status = 'refunded' WHERE payment_id = ? OR transaction_id = ?").run(tx.id, tx.id);
+
+    const existingRefund = db.prepare("SELECT * FROM refunds WHERE transaction_id = ?").get(tx.id);
+    if (existingRefund) {
+      db.prepare("UPDATE refunds SET status = 'completed', provider_refund_id = COALESCE(NULLIF(?, ''), provider_refund_id), updated_at = ? WHERE id = ?")
+        .run(providerRefundId, ts, existingRefund.id);
+    } else {
+      db.prepare(`
+        INSERT INTO refunds (id, transaction_id, order_id, user_id, provider, provider_refund_id, amount_minor, currency, reason, status, requested_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Provider refund webhook', 'completed', ?, ?, ?)
+      `).run(generateId("rfd"), tx.id, tx.order_id, tx.user_id, tx.provider, providerRefundId, tx.amount_minor, tx.currency, tx.user_id, ts, ts);
+    }
+
+    if (sub) {
+      const prev = sub.status;
+      db.prepare("UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE id = ?").run(ts, sub.id);
+      recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: "cancelled", reason: "Refund completed", providerEventId });
+      const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+      syncEntitlement(db, db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id), plan);
+    }
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+
+  if (user) {
+    sendTransactionalEmail(db, {
+      userId: user.id,
+      toEmail: user.email,
+      templateKey: "refund_completed",
+      context: { orderId: tx.order_id, amountDisplay: `${tx.currency} ${(tx.amount_minor / 100).toFixed(2)}`, provider: tx.provider }
+    });
   }
 
   recordAudit(db, {
-    actorUserId: payment.user_id,
-    action: "payment.refund_updated",
-    targetType: "payment",
-    targetId: payment.id,
-    metadata: { refund_status: refundStatus }
+    actorUserId: tx.user_id,
+    action: "refund.completed",
+    targetType: "transaction",
+    targetId: tx.id,
+    metadata: { provider_refund_id: providerRefundId }
   });
 
-  return { status: 200, updated: true };
+  return { status: 200, refunded: true };
 }
 
-function cancelSubscription(db, user, subscriptionId, ipAddress = "") {
+async function processWebhookEvent(db, provider, rawBody, headers, adapters = defaultAdapters) {
+  const payloadHash = sha256(rawBody || "");
+  let parsed = {};
+  let providerEventId = "";
+  let eventType = "";
+
+  if (provider === "razorpay") {
+    if (!adapters.razorpay.verifyWebhook(rawBody, headers)) {
+      return { status: 400, error: "Invalid Razorpay webhook signature." };
+    }
+    try {
+      parsed = JSON.parse(rawBody || "{}");
+    } catch {
+      return { status: 400, error: "Invalid JSON payload." };
+    }
+    eventType = parsed.event || "unknown";
+    providerEventId = String(headers["x-razorpay-event-id"] || parsed.event_id || payloadHash);
+  } else if (provider === "stripe") {
+    const event = adapters.stripe.verifyWebhook(rawBody, headers);
+    if (!event) {
+      return { status: 400, error: "Invalid Stripe webhook signature." };
+    }
+    parsed = event;
+    eventType = event.type || "unknown";
+    providerEventId = String(event.id || payloadHash);
+  } else if (provider === "paypal") {
+    const valid = await adapters.paypal.verifyWebhook(rawBody, headers);
+    if (!valid) {
+      return { status: 400, error: "Invalid PayPal webhook signature." };
+    }
+    try {
+      parsed = JSON.parse(rawBody || "{}");
+    } catch {
+      return { status: 400, error: "Invalid JSON payload." };
+    }
+    eventType = parsed.event_type || "unknown";
+    providerEventId = String(parsed.id || headers["paypal-transmission-id"] || payloadHash);
+  } else {
+    return { status: 400, error: "Unknown payment provider." };
+  }
+
+  // Idempotent webhook event deduplication
+  const existingEvent = db.prepare(`
+    SELECT * FROM webhook_events WHERE provider = ? AND provider_event_id = ?
+  `).get(provider, providerEventId);
+
+  if (existingEvent && existingEvent.status === "processed") {
+    return { status: 200, received: true, duplicate: true, eventId: providerEventId };
+  }
+
+  const ts = nowIso();
+  const whId = existingEvent ? existingEvent.id : generateId("whk");
+  if (!existingEvent) {
+    db.prepare(`
+      INSERT INTO webhook_events (id, provider, provider_event_id, event_type, payload_hash, status, received_at)
+      VALUES (?, ?, ?, ?, ?, 'received', ?)
+    `).run(whId, provider, providerEventId, eventType, payloadHash, ts);
+  }
+
+  try {
+    let outcome = { status: 200, received: true, eventType };
+
+    if (provider === "razorpay") {
+      const entity = parsed.payload && parsed.payload.payment && parsed.payload.payment.entity;
+      const refundEntity = parsed.payload && parsed.payload.refund && parsed.payload.refund.entity;
+
+      if (eventType === "payment.captured" && entity) {
+        outcome = activateSubscriptionFromVerifiedPayment(db, {
+          providerOrderId: entity.order_id,
+          providerPaymentId: entity.id,
+          eventType,
+          providerEventId,
+          verifiedViaWebhook: true
+        });
+      } else if (eventType === "payment.failed" && entity) {
+        outcome = handleFailedPayment(db, {
+          providerOrderId: entity.order_id,
+          providerPaymentId: entity.id,
+          reason: entity.error_description || "Payment failed",
+          eventType,
+          providerEventId
+        });
+      } else if (eventType === "refund.processed" && refundEntity) {
+        outcome = handleRefundConfirmed(db, {
+          providerPaymentId: refundEntity.payment_id,
+          providerRefundId: refundEntity.id,
+          eventType,
+          providerEventId
+        });
+      }
+    } else if (provider === "stripe") {
+      const obj = parsed.data && parsed.data.object ? parsed.data.object : {};
+      const metaOrderId = obj.metadata && obj.metadata.order_id ? obj.metadata.order_id : null;
+
+      if ((eventType === "checkout.session.completed" || eventType === "payment_intent.succeeded") && (metaOrderId || obj.id)) {
+        outcome = activateSubscriptionFromVerifiedPayment(db, {
+          internalOrderId: metaOrderId,
+          providerOrderId: obj.id,
+          providerPaymentId: obj.payment_intent || obj.id,
+          eventType,
+          providerEventId,
+          verifiedViaWebhook: true
+        });
+      } else if (eventType === "payment_intent.payment_failed" && metaOrderId) {
+        outcome = handleFailedPayment(db, {
+          internalOrderId: metaOrderId,
+          providerPaymentId: obj.id || "",
+          reason: (obj.last_payment_error && obj.last_payment_error.message) || "Payment failed",
+          eventType,
+          providerEventId
+        });
+      } else if (eventType === "charge.refunded" && obj.payment_intent) {
+        outcome = handleRefundConfirmed(db, {
+          providerPaymentId: obj.payment_intent,
+          providerRefundId: (obj.refunds && obj.refunds.data && obj.refunds.data[0] && obj.refunds.data[0].id) || "",
+          eventType,
+          providerEventId
+        });
+      }
+    } else if (provider === "paypal") {
+      const resource = parsed.resource || {};
+      const ppOrderId = (resource.supplementary_data && resource.supplementary_data.related_ids && resource.supplementary_data.related_ids.order_id) || resource.custom_id || null;
+
+      if (eventType === "PAYMENT.CAPTURE.COMPLETED") {
+        outcome = activateSubscriptionFromVerifiedPayment(db, {
+          internalOrderId: resource.custom_id || null,
+          providerOrderId: ppOrderId,
+          providerPaymentId: resource.id,
+          eventType,
+          providerEventId,
+          verifiedViaWebhook: true
+        });
+      } else if (eventType === "PAYMENT.CAPTURE.DENIED" || eventType === "PAYMENT.CAPTURE.DECLINED") {
+        outcome = handleFailedPayment(db, {
+          internalOrderId: resource.custom_id || null,
+          providerOrderId: ppOrderId,
+          providerPaymentId: resource.id || "",
+          reason: (resource.status_details && resource.status_details.reason) || "PayPal capture denied",
+          eventType,
+          providerEventId
+        });
+      } else if (eventType === "PAYMENT.CAPTURE.REFUNDED") {
+        const links = Array.isArray(resource.links) ? resource.links : [];
+        const upLink = links.find((l) => l.rel === "up");
+        const captureIdFromLink = upLink && upLink.href ? upLink.href.split("/").pop() : "";
+        outcome = handleRefundConfirmed(db, {
+          providerPaymentId: resource.capture_id || captureIdFromLink || resource.id,
+          providerRefundId: resource.id,
+          eventType,
+          providerEventId
+        });
+      } else if (eventType === "BILLING.SUBSCRIPTION.CANCELLED" && resource.id) {
+        const sub = db.prepare("SELECT * FROM subscriptions WHERE gateway_subscription_id = ?").get(resource.id);
+        if (sub) {
+          const prev = sub.status;
+          db.prepare("UPDATE subscriptions SET status = 'cancelled', auto_renew = 0, updated_at = ? WHERE id = ?").run(nowIso(), sub.id);
+          recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: "cancelled", reason: eventType, providerEventId });
+          const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+          syncEntitlement(db, db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id), plan);
+        }
+      }
+    }
+
+    db.prepare("UPDATE webhook_events SET status = 'processed', processed_at = ? WHERE id = ?").run(nowIso(), whId);
+    return { ...outcome, status: outcome.status || 200, eventId: providerEventId };
+  } catch (err) {
+    db.prepare("UPDATE webhook_events SET status = 'failed', error_message = ?, processed_at = ? WHERE id = ?")
+      .run(String(err.message || "Error").slice(0, 300), nowIso(), whId);
+    return { status: 500, error: "Webhook processing failed." };
+  }
+}
+
+async function cancelSubscription(db, user, subscriptionId, ipAddress = "", adapters = defaultAdapters) {
   const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subscriptionId);
   if (!sub || (user.role !== "admin" && sub.user_id !== user.id)) {
     return { error: "Subscription not found.", status: 404 };
   }
+  const adapter = adapters[sub.gateway];
+  if (adapter && sub.gateway_subscription_id) {
+    try {
+      await adapter.cancelSubscription(sub.gateway_subscription_id);
+    } catch {
+      // Log and proceed with internal cancellation
+    }
+  }
   const ts = nowIso();
-  db.prepare(`
-    UPDATE subscriptions SET cancel_at_period_end = 1, status = 'canceled', updated_at = ? WHERE id = ?
-  `).run(ts, sub.id);
+  const prev = sub.status;
+  db.prepare("UPDATE subscriptions SET cancel_at_period_end = 1, auto_renew = 0, status = 'cancelled', updated_at = ? WHERE id = ?")
+    .run(ts, sub.id);
+  recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: "cancelled", reason: "Cancelled by user" });
+
+  const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+  const updatedSub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id);
+  syncEntitlement(db, updatedSub, plan);
+
+  sendTransactionalEmail(db, {
+    userId: user.id,
+    toEmail: user.email,
+    templateKey: "subscription_cancelled",
+    context: { planName: plan.name }
+  });
 
   recordAudit(db, {
     actorUserId: user.id,
     actorEmail: user.email,
-    action: "subscription.canceled",
+    action: "subscription.cancelled",
     targetType: "subscription",
     targetId: sub.id,
     ipAddress
   });
 
-  return { status: 200, canceled: true, subscription: db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id) };
+  return { status: 200, canceled: true, cancelled: true, subscription: updatedSub };
+}
+
+function changeSubscriptionPlan(db, user, { subscriptionId, targetPlanSlug }, ipAddress = "") {
+  const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subscriptionId);
+  if (!sub || (user.role !== "admin" && sub.user_id !== user.id)) {
+    return { error: "Subscription not found.", status: 404 };
+  }
+  if (sub.status !== "active") {
+    return { error: "Only active subscriptions can be upgraded or downgraded.", status: 400 };
+  }
+  const currentPlan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+  const targetPlan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(cleanString(targetPlanSlug, 64));
+  if (!targetPlan || targetPlan.is_custom_pricing) {
+    return { error: "Target plan not eligible for self-serve plan change.", status: 400 };
+  }
+  if (targetPlan.id === currentPlan.id) {
+    return { error: "You are already on this plan.", status: 400 };
+  }
+
+  // Proration calculation based on remaining days in current period
+  const curMinor = getPlanAmountMinor(currentPlan, sub.billing_cycle, sub.currency || "INR");
+  const tgtMinor = getPlanAmountMinor(targetPlan, sub.billing_cycle, sub.currency || "INR");
+  const nowMs = Date.now();
+  const endMs = sub.current_period_end ? new Date(sub.current_period_end).getTime() : nowMs;
+  const startMs = sub.current_period_start ? new Date(sub.current_period_start).getTime() : nowMs;
+  const totalSpan = Math.max(endMs - startMs, 1);
+  const remainingRatio = Math.max(0, Math.min(1, (endMs - nowMs) / totalSpan));
+  const prorationDeltaMinor = Math.round((tgtMinor - curMinor) * remainingRatio);
+
+  const ts = nowIso();
+  db.prepare("UPDATE subscriptions SET plan_id = ?, updated_at = ? WHERE id = ?").run(targetPlan.id, ts, sub.id);
+  recordSubscriptionEvent(db, {
+    subscriptionId: sub.id,
+    fromState: sub.status,
+    toState: sub.status,
+    reason: `Plan changed from ${currentPlan.slug} to ${targetPlan.slug}`
+  });
+
+  const updatedSub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id);
+  syncEntitlement(db, updatedSub, targetPlan);
+
+  recordAudit(db, {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: tgtMinor > curMinor ? "subscription.upgraded" : "subscription.downgraded",
+    targetType: "subscription",
+    targetId: sub.id,
+    metadata: { from: currentPlan.slug, to: targetPlan.slug, proration_delta_minor: prorationDeltaMinor },
+    ipAddress
+  });
+
+  return {
+    status: 200,
+    changed: true,
+    direction: tgtMinor > curMinor ? "upgrade" : "downgrade",
+    prorationDeltaMinor,
+    subscription: updatedSub
+  };
+}
+
+function requestRefund(db, user, { transactionId, reason }, ipAddress = "") {
+  const tx = db.prepare("SELECT * FROM transactions WHERE id = ?").get(transactionId);
+  if (!tx || (user.role !== "admin" && tx.user_id !== user.id)) {
+    return { error: "Transaction not found.", status: 404 };
+  }
+  if (tx.status !== "captured") {
+    return { error: "Only captured transactions are eligible for refund requests.", status: 400 };
+  }
+  const existing = db.prepare("SELECT * FROM refunds WHERE transaction_id = ? AND status IN ('requested', 'approved', 'processing', 'completed')").get(tx.id);
+  if (existing) {
+    return { error: "A refund request already exists for this transaction.", status: 409 };
+  }
+
+  const cleanReason = cleanString(reason, 500);
+  if (cleanReason.length < 5) return { error: "Please provide a refund reason (at least 5 characters).", status: 400 };
+
+  const id = generateId("rfd");
+  const ts = nowIso();
+  db.prepare(`
+    INSERT INTO refunds (id, transaction_id, order_id, user_id, provider, amount_minor, currency, reason, status, requested_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?)
+  `).run(id, tx.id, tx.order_id, tx.user_id, tx.provider, tx.amount_minor, tx.currency, cleanReason, user.id, ts, ts);
+
+  db.prepare("UPDATE payments SET refund_status = 'requested', updated_at = ? WHERE id = ?").run(ts, tx.id);
+
+  sendTransactionalEmail(db, {
+    userId: user.id,
+    toEmail: user.email,
+    templateKey: "refund_initiated",
+    context: { orderId: tx.order_id, amountDisplay: `${tx.currency} ${(tx.amount_minor / 100).toFixed(2)}`, provider: tx.provider, status: "requested" }
+  });
+
+  recordAudit(db, {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "refund.requested",
+    targetType: "refund",
+    targetId: id,
+    ipAddress
+  });
+
+  return { status: 201, refund: db.prepare("SELECT * FROM refunds WHERE id = ?").get(id) };
+}
+
+async function processAdminRefund(db, adminUser, refundId, { action = "approve" }, ipAddress = "", adapters = defaultAdapters) {
+  const refund = db.prepare("SELECT * FROM refunds WHERE id = ?").get(refundId);
+  if (!refund) return { error: "Refund request not found.", status: 404 };
+  if (refund.status === "completed") return { error: "Refund is already completed.", status: 400 };
+
+  const ts = nowIso();
+  if (action === "reject") {
+    db.prepare("UPDATE refunds SET status = 'rejected', reviewed_by = ?, updated_at = ? WHERE id = ?")
+      .run(adminUser.id, ts, refund.id);
+    recordAudit(db, { actorUserId: adminUser.id, actorEmail: adminUser.email, action: "refund.rejected", targetType: "refund", targetId: refund.id, ipAddress });
+    return { status: 200, refund: db.prepare("SELECT * FROM refunds WHERE id = ?").get(refund.id) };
+  }
+
+  const tx = db.prepare("SELECT * FROM transactions WHERE id = ?").get(refund.transaction_id);
+  const adapter = adapters[refund.provider];
+  if (!adapter || !tx) return { error: "Provider adapter or transaction missing.", status: 500 };
+
+  let providerRes;
+  try {
+    providerRes = await adapter.createRefund({
+      providerPaymentId: tx.provider_payment_id || tx.id,
+      amountMinor: refund.amount_minor,
+      reason: refund.reason
+    });
+  } catch (err) {
+    db.prepare("UPDATE refunds SET status = 'failed', reviewed_by = ?, updated_at = ? WHERE id = ?")
+      .run(adminUser.id, ts, refund.id);
+    return { error: `Provider refund failed: ${err.message}`, status: 502 };
+  }
+
+  db.prepare(`
+    UPDATE refunds SET status = ?, provider_refund_id = ?, reviewed_by = ?, updated_at = ? WHERE id = ?
+  `).run(providerRes.status, providerRes.providerRefundId, adminUser.id, ts, refund.id);
+
+  if (providerRes.status === "completed") {
+    handleRefundConfirmed(db, {
+      providerPaymentId: tx.provider_payment_id || tx.id,
+      providerRefundId: providerRes.providerRefundId,
+      eventType: "admin.refund_confirmed"
+    });
+  }
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "refund.approved",
+    targetType: "refund",
+    targetId: refund.id,
+    metadata: { provider_refund_id: providerRes.providerRefundId, status: providerRes.status },
+    ipAddress
+  });
+
+  return { status: 200, refund: db.prepare("SELECT * FROM refunds WHERE id = ?").get(refund.id) };
+}
+
+async function capturePayPalOrder(db, user, { orderId, providerOrderId }, ipAddress = "", adapters = defaultAdapters) {
+  const order = orderId
+    ? db.prepare("SELECT * FROM orders WHERE id = ? AND provider = 'paypal'").get(cleanString(orderId, 80))
+    : db.prepare("SELECT * FROM orders WHERE provider_order_id = ? AND provider = 'paypal'").get(cleanString(providerOrderId, 80));
+
+  if (!order || (user.role !== "admin" && order.user_id !== user.id)) {
+    return { error: "PayPal order not found.", status: 404 };
+  }
+
+  let cap;
+  try {
+    cap = await adapters.paypal.captureOrder(order.provider_order_id);
+  } catch (err) {
+    return { error: err.message, status: 502 };
+  }
+
+  if (cap.captureStatus !== "COMPLETED" && cap.status !== "COMPLETED") {
+    return { error: `PayPal capture status is ${cap.captureStatus || cap.status}. Subscription not activated.`, status: 400 };
+  }
+
+  return activateSubscriptionFromVerifiedPayment(
+    db,
+    {
+      internalOrderId: order.id,
+      providerOrderId: order.provider_order_id,
+      providerPaymentId: cap.captureId,
+      eventType: "paypal.capture_verified",
+      verifiedViaWebhook: false
+    },
+    ipAddress
+  );
 }
 
 module.exports = {
-  getPaymentConfig,
+  calculatePlanPrice,
   createCheckoutOrder,
-  verifyCheckoutSignature,
-  verifyWebhookSignature,
+  capturePayPalOrder,
   activateSubscriptionFromVerifiedPayment,
   handleFailedPayment,
-  handleRefundEvent,
-  cancelSubscription
+  handleRefundConfirmed,
+  processWebhookEvent,
+  cancelSubscription,
+  changeSubscriptionPlan,
+  requestRefund,
+  processAdminRefund,
+  syncEntitlement,
+  defaultAdapters
 };

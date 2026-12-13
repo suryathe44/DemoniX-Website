@@ -59,9 +59,33 @@
         <div class="container">
           <div id="pricing-alert" class="alert-box" hidden></div>
 
-          <div class="billing-toggle" role="group" aria-label="Billing cycle">
-            <button type="button" class="is-active" data-billing-cycle="monthly">Monthly</button>
-            <button type="button" data-billing-cycle="annual">Annual (2 months free)</button>
+          <div class="saas-form-grid mb-2 align-end max-w-640">
+            <div class="billing-toggle" role="group" aria-label="Billing cycle">
+              <button type="button" class="is-active" data-billing-cycle="monthly">Monthly</button>
+              <button type="button" data-billing-cycle="annual">Annual (2 months free)</button>
+            </div>
+            <div class="saas-field">
+              <label for="pricing-currency">Currency</label>
+              <select id="pricing-currency">
+                <option value="INR" selected>INR (₹)</option>
+                <option value="USD">USD ($)</option>
+                <option value="EUR">EUR (€)</option>
+                <option value="GBP">GBP (£)</option>
+              </select>
+            </div>
+            <div class="saas-field">
+              <label for="pricing-provider">Payment Provider</label>
+              <select id="pricing-provider">
+                <option value="">Auto (Recommended)</option>
+                <option value="razorpay">Razorpay (INR)</option>
+                <option value="stripe">Stripe (International)</option>
+                <option value="paypal">PayPal (International)</option>
+              </select>
+            </div>
+            <div class="saas-field">
+              <label for="pricing-coupon">Coupon Code (optional)</label>
+              <input id="pricing-coupon" type="text" placeholder="e.g. PILOT20">
+            </div>
           </div>
 
           <div class="pricing-grid" id="pricing-cards"></div>
