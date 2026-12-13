@@ -243,6 +243,9 @@ function seedDefaults(db) {
   const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || "";
   if (adminEmail && adminPassword) {
+    // Ensure ONLY the configured ADMIN_EMAIL holds the admin role
+    db.prepare("UPDATE users SET role = 'customer' WHERE role = 'admin' AND email != ?").run(adminEmail);
+
     const existingAdmin = db.prepare("SELECT id FROM users WHERE email = ?").get(adminEmail);
     if (!existingAdmin) {
       db.prepare(`
@@ -258,6 +261,11 @@ function seedDefaults(db) {
         ts,
         ts
       );
+    } else {
+      db.prepare(`
+        UPDATE users SET password_hash = ?, role = 'admin', status = 'active', email_verified = 1, updated_at = ?
+        WHERE id = ?
+      `).run(hashPassword(adminPassword), ts, existingAdmin.id);
     }
   }
 
