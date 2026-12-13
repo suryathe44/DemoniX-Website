@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin Console — DemoniX &amp; ArchonCoreX</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/saas.css">
+  <script src="/script.js" defer></script>
+  <script src="/saas.js" defer></script>
+</head>
+<body data-page="admin">
+  <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
+  <div class="scrim-overlay" aria-hidden="true"></div>
+  <div class="site" id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container">
+        <div class="nav-bar">
+          <a class="brand" href="/"><span class="brand-dot" aria-hidden="true"></span><span>Demoni<span class="brand-x">X</span></span></a>
+          <nav class="desktop-nav" aria-label="Primary navigation">
+            <a href="/archoncorex">ArchonCoreX</a>
+            <a href="/pricing">Pricing</a>
+            <a href="/portal">Customer Portal</a>
+            <a href="/admin">Admin</a>
+          </nav>
+          <div class="header-actions">
+            <button class="site-button site-button-outline site-button-sm" id="btn-logout" type="button" hidden>Sign Out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="saas-main">
+      <section class="saas-hero saas-hero-compact">
+        <div class="container">
+          <div class="cyber-badge"><span class="glow-dot"></span><span>PROTECTED ADMIN CONSOLE</span></div>
+          <h1>DemoniX Operations &amp; Governance</h1>
+        </div>
+      </section>
+
+      <section class="saas-section saas-section-compact">
+        <div class="container">
+          <div id="admin-alert" class="alert-box" hidden></div>
+
+          <div id="admin-content" hidden>
+            <div class="tab-bar">
+              <button class="tab-btn is-active" type="button" data-admin-tab="plans">Pricing Plans</button>
+              <button class="tab-btn" type="button" data-admin-tab="customers">Customers</button>
+              <button class="tab-btn" type="button" data-admin-tab="subscriptions">Subscriptions &amp; Payments</button>
+              <button class="tab-btn" type="button" data-admin-tab="usage">API Usage</button>
+              <button class="tab-btn" type="button" data-admin-tab="leads">Enterprise Leads</button>
+              <button class="tab-btn" type="button" data-admin-tab="support">Support</button>
+              <button class="tab-btn" type="button" data-admin-tab="changelog">Announcements</button>
+              <button class="tab-btn" type="button" data-admin-tab="audit">Audit Events</button>
+            </div>
+
+            <div id="admin-tab-plans" class="glass-panel">
+              <h3>Manage Pricing Plans &amp; Limits</h3>
+              <div id="admin-plans-list" class="stack-grid mt-2"></div>
+            </div>
+
+            <div id="admin-tab-customers" class="glass-panel" hidden>
+              <h3>Customers</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Verified</th><th>Action</th></tr></thead>
+                  <tbody id="admin-customers-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-subscriptions" class="glass-panel" hidden>
+              <h3>Subscriptions</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Customer</th><th>Plan</th><th>Cycle</th><th>Status</th><th>Period End</th></tr></thead>
+                  <tbody id="admin-subs-tbody"></tbody>
+                </table>
+              </div>
+              <h3>Payments &amp; Invoices</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Order</th><th>Customer</th><th>Amount</th><th>Status</th><th>Webhook</th><th>Refund</th><th>Action</th></tr></thead>
+                  <tbody id="admin-payments-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-usage" class="glass-panel" hidden>
+              <h3>API Keys &amp; Usage</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Customer</th><th>Key Name</th><th>Prefix</th><th>Status</th><th>Calls</th><th>Action</th></tr></thead>
+                  <tbody id="admin-usage-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-leads" class="glass-panel" hidden>
+              <h3>Enterprise Sales Inquiries</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Company</th><th>Contact</th><th>Type</th><th>Scale</th><th>Requirements</th><th>Date</th></tr></thead>
+                  <tbody id="admin-leads-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-support" class="glass-panel" hidden>
+              <h3>Support Requests</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="admin-support-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="admin-tab-changelog" class="glass-panel" hidden>
+              <h3>Publish Product Announcement / Changelog</h3>
+              <form id="form-admin-changelog" class="saas-form max-w-640 my-2">
+                <div class="saas-form-grid">
+                  <div class="saas-field"><label for="chg-version">Version</label><input id="chg-version" type="text" required placeholder="v2.1.2"></div>
+                  <div class="saas-field"><label for="chg-category">Category</label>
+                    <select id="chg-category">
+                      <option value="feature">Feature</option>
+                      <option value="security">Security</option>
+                      <option value="bugfix">Bug Fix</option>
+                      <option value="announcement">Announcement</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="saas-field"><label for="chg-title">Title</label><input id="chg-title" type="text" required></div>
+                <div class="saas-field"><label for="chg-summary">Summary</label><input id="chg-summary" type="text" required></div>
+                <div class="saas-field"><label for="chg-details">Details</label><textarea id="chg-details" rows="3"></textarea></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Publish Update</span><span class="btn-badge">+</span></button>
+              </form>
+            </div>
+
+            <div id="admin-tab-audit" class="glass-panel" hidden>
+              <h3>Important Audit Events</h3>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th></tr></thead>
+                  <tbody id="admin-audit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

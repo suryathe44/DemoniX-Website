@@ -1,0 +1,282 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { DatabaseSync } = require("node:sqlite");
+const { generateId, hashPassword, nowIso } = require("./security");
+
+const DEFAULT_PLANS = [
+  {
+    id: "plan_developer",
+    slug: "developer",
+    name: "Developer",
+    tagline: "For solo builders & security researchers testing deterministic agent guardrails.",
+    price_monthly_inr: 1999,
+    price_annual_inr: 19990,
+    price_range_label: "₹1,999/month (proposed)",
+    is_custom_pricing: 0,
+    is_active: 1,
+    api_limit_monthly: 50000,
+    max_agents: 3,
+    max_users: 1,
+    dashboard_access: "SOC Dashboard + Policy Simulator",
+    audit_retention_days: 30,
+    approval_workflows: "Single-approver queue (TTL 300s)",
+    support_level: "Community & Email (48h SLA)",
+    deployment_options: "Local Docker / Cloud Gateway",
+    includes_standard_updates: 1,
+    features_json: JSON.stringify([
+      "Default-deny policy enforcement (YAML)",
+      "Persistent taint tracking & DLP scanning",
+      "Tamper-evident SHA-256 audit log",
+      "Bionic + Qwen3-4B local LLM adapter",
+      "Standard product updates included"
+    ]),
+    sort_order: 1
+  },
+  {
+    id: "plan_startup_team",
+    slug: "startup-team",
+    name: "Startup Team",
+    tagline: "For product teams running multi-agent workflows with human-in-the-loop controls.",
+    price_monthly_inr: 9999,
+    price_annual_inr: 99990,
+    price_range_label: "₹9,999/month (proposed)",
+    is_custom_pricing: 0,
+    is_active: 1,
+    api_limit_monthly: 500000,
+    max_agents: 25,
+    max_users: 10,
+    dashboard_access: "Full SOC Console + Agent Monitoring",
+    audit_retention_days: 90,
+    approval_workflows: "Policy-version-bound multi-user approvals",
+    support_level: "Priority Email & Issue Triage (24h SLA)",
+    deployment_options: "Managed Cloud / Self-hosted Docker Compose",
+    includes_standard_updates: 1,
+    features_json: JSON.stringify([
+      "Everything in Developer, plus 25 agents",
+      "MCP JSON-RPC 2.0 security gateway",
+      "PBKDF2 + Fernet encrypted credential vault",
+      "Audit log export (JSON / CSV) & chain verification",
+      "Standard product updates included"
+    ]),
+    sort_order: 2
+  },
+  {
+    id: "plan_business",
+    slug: "business",
+    name: "Business",
+    tagline: "For scaling organizations requiring high-volume enforcement and extended retention.",
+    price_monthly_inr: 35000,
+    price_annual_inr: 350000,
+    price_range_label: "₹25,000–₹50,000/month (proposed)",
+    is_custom_pricing: 0,
+    is_active: 1,
+    api_limit_monthly: 2500000,
+    max_agents: 100,
+    max_users: 50,
+    dashboard_access: "Full SOC + Real-time Burst Detection",
+    audit_retention_days: 365,
+    approval_workflows: "Multi-stage approvals & admin taint overrides",
+    support_level: "Dedicated Engineering Channel (8h SLA)",
+    deployment_options: "Private VPC / On-Prem Docker",
+    includes_standard_updates: 1,
+    features_json: JSON.stringify([
+      "Up to 100 agents & 50 team members",
+      "365-day tamper-evident audit retention",
+      "Custom DLP regex & domain allowlist rules",
+      "Per-agent & per-session policy overrides",
+      "Standard product updates included"
+    ]),
+    sort_order: 3
+  },
+  {
+    id: "plan_enterprise",
+    slug: "enterprise",
+    name: "Enterprise",
+    tagline: "Custom annual licensing, dedicated infrastructure, and tailored integrations.",
+    price_monthly_inr: 0,
+    price_annual_inr: 0,
+    price_range_label: "Custom annual pricing",
+    is_custom_pricing: 1,
+    is_active: 1,
+    api_limit_monthly: 10000000,
+    max_agents: 1000,
+    max_users: 500,
+    dashboard_access: "Dedicated SOC + Custom Telemetry Hooks",
+    audit_retention_days: 730,
+    approval_workflows: "Custom approval routing & RBAC",
+    support_level: "Dedicated Architect & Custom SLA",
+    deployment_options: "Dedicated Single-Tenant / Air-Gapped",
+    includes_standard_updates: 1,
+    features_json: JSON.stringify([
+      "Custom annual contract & volume limits",
+      "Dedicated infrastructure (separately priced)",
+      "Custom integrations & professional services",
+      "Architecture & security questionnaire walkthrough",
+      "Standard product updates included"
+    ]),
+    sort_order: 4
+  }
+];
+
+const DEFAULT_CHANGELOG = [
+  {
+    id: "chg_v210",
+    version: "v2.1.0",
+    title: "ArchonCoreX V2.1 Policy Simulator, Decision Traces & Bionic Local AI",
+    category: "feature",
+    summary: "Added dry-run Policy Simulator (/v1/policy/simulate), structured decision traces, and OpenAI-compatible Local AI Playground for Bionic + Qwen3-4B.",
+    details: "Test custom YAML policies before deployment, inspect triggered_rules without mutating state, and route local LM Studio / Ollama models through deterministic tool-call enforcement.",
+    published_at: "2026-12-01T10:00:00.000Z"
+  },
+  {
+    id: "chg_v204",
+    version: "v2.0.4",
+    title: "DNS-Pinned SSRF Defense & Atomic Single-Use Approvals",
+    category: "security",
+    summary: "Hardened HTTP connector against DNS rebinding and bound approval tokens to SHA-256 payload hashes and policy versions.",
+    details: "Enforces private IP blocking on http_get/http_post, disables unsafe redirects by default, and invalidates pending approvals if policy_version changes.",
+    published_at: "2026-11-18T10:00:00.000Z"
+  },
+  {
+    id: "chg_v202",
+    version: "v2.0.2",
+    title: "MCP JSON-RPC 2.0 Security Gateway & Taint Propagation Fix",
+    category: "bugfix",
+    summary: "Resolved edge case where chained MCP tool calls needed stricter session taint propagation checks before outbound connectors.",
+    details: "All /v1/mcp/tools/call invocations now inherit active session taint state and validate strict allowlisted schemas.",
+    published_at: "2026-11-05T10:00:00.000Z"
+  },
+  {
+    id: "chg_portal_launch",
+    version: "v2.1.1",
+    title: "DemoniX SaaS Customer Portal & License Key Management",
+    category: "announcement",
+    summary: "Launched self-service subscriptions, API key lifecycle management, and invoice tracking for ArchonCoreX pilot customers.",
+    details: "Active subscriptions include all standard ArchonCoreX product updates at no additional upgrade charge.",
+    published_at: "2026-12-13T10:00:00.000Z"
+  }
+];
+
+function createDatabase(dbPath = process.env.DATABASE_PATH || path.join(__dirname, "..", "data", "demonix.db")) {
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA foreign_keys = ON;");
+  if (dbPath !== ":memory:") {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+    } catch {
+      // Concurrent worker may already be setting WAL mode
+    }
+  }
+  runMigrations(db);
+  seedDefaults(db);
+  return db;
+}
+
+function runMigrations(db) {
+  const migrationsDir = path.join(__dirname, "..", "migrations");
+  if (!fs.existsSync(migrationsDir)) return;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const applied = new Set(
+    db.prepare("SELECT version FROM schema_migrations").all().map((row) => row.version)
+  );
+
+  const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+    db.exec(sql);
+    db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(file, nowIso());
+  }
+}
+
+function seedDefaults(db) {
+  const ts = nowIso();
+  const planCount = db.prepare("SELECT COUNT(*) AS count FROM plans").get().count;
+  if (planCount === 0) {
+    const insertPlan = db.prepare(`
+      INSERT INTO plans (
+        id, slug, name, tagline, price_monthly_inr, price_annual_inr, price_range_label,
+        is_custom_pricing, is_active, api_limit_monthly, max_agents, max_users,
+        dashboard_access, audit_retention_days, approval_workflows, support_level,
+        deployment_options, includes_standard_updates, features_json, sort_order, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of DEFAULT_PLANS) {
+      insertPlan.run(
+        p.id, p.slug, p.name, p.tagline, p.price_monthly_inr, p.price_annual_inr, p.price_range_label,
+        p.is_custom_pricing, p.is_active, p.api_limit_monthly, p.max_agents, p.max_users,
+        p.dashboard_access, p.audit_retention_days, p.approval_workflows, p.support_level,
+        p.deployment_options, p.includes_standard_updates, p.features_json, p.sort_order, ts
+      );
+    }
+  }
+
+  const chgCount = db.prepare("SELECT COUNT(*) AS count FROM changelog_entries").get().count;
+  if (chgCount === 0) {
+    const insertChg = db.prepare(`
+      INSERT INTO changelog_entries (id, version, title, category, summary, details, is_published, published_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `);
+    for (const c of DEFAULT_CHANGELOG) {
+      insertChg.run(c.id, c.version, c.title, c.category, c.summary, c.details, c.published_at, ts);
+    }
+  }
+
+  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || "";
+  if (adminEmail && adminPassword) {
+    const existingAdmin = db.prepare("SELECT id FROM users WHERE email = ?").get(adminEmail);
+    if (!existingAdmin) {
+      db.prepare(`
+        INSERT INTO users (
+          id, email, name, company, password_hash, role, status, email_verified, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'admin', 'active', 1, ?, ?)
+      `).run(
+        generateId("usr"),
+        adminEmail,
+        process.env.ADMIN_NAME || "DemoniX Admin",
+        "DemoniX",
+        hashPassword(adminPassword),
+        ts,
+        ts
+      );
+    }
+  }
+}
+
+function recordAudit(db, { actorUserId = null, actorEmail = "", action, targetType = "", targetId = "", metadata = {}, ipAddress = "" }) {
+  db.prepare(`
+    INSERT INTO audit_events (id, actor_user_id, actor_email, action, target_type, target_id, metadata_json, ip_address, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    generateId("aud"),
+    actorUserId,
+    actorEmail,
+    action,
+    targetType,
+    targetId,
+    JSON.stringify(metadata || {}),
+    ipAddress,
+    nowIso()
+  );
+}
+
+module.exports = {
+  createDatabase,
+  runMigrations,
+  seedDefaults,
+  recordAudit
+};

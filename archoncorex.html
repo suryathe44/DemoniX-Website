@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArchonCoreX by DemoniX — AI Agent Security &amp; Authorization Platform</title>
+  <meta name="description" content="Your AI can decide what it wants to do. ArchonCoreX decides what it is allowed to do. Deterministic authorization, taint tracking, DLP, approvals, MCP gateway, and SOC monitoring.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/saas.css">
+  <script src="/script.js" defer></script>
+  <script src="/saas.js" defer></script>
+</head>
+<body data-page="archoncorex">
+  <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
+  <div class="scrim-overlay" aria-hidden="true"></div>
+
+  <div class="site" id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container">
+        <div class="nav-bar">
+          <a class="brand" href="/" aria-label="DemoniX home">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span>Demoni<span class="brand-x">X</span></span>
+          </a>
+          <nav class="desktop-nav" aria-label="Primary navigation">
+            <a href="/archoncorex">ArchonCoreX</a>
+            <a href="/features">Features</a>
+            <a href="/pricing">Pricing</a>
+            <a href="/docs">Docs</a>
+            <a href="/enterprise">Enterprise</a>
+            <a href="/changelog">Updates</a>
+          </nav>
+          <div class="header-actions">
+            <a class="site-button site-button-light" href="/portal">
+              <span>Customer Portal</span>
+              <span class="btn-badge" aria-hidden="true">↗</span>
+            </a>
+            <button class="site-button site-button-outline menu-toggle" id="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav">
+              <span aria-hidden="true">☰</span>
+            </button>
+          </div>
+        </div>
+        <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden>
+          <a href="/">DemoniX Home <span>↗</span></a>
+          <a href="/archoncorex">ArchonCoreX <span>↗</span></a>
+          <a href="/features">Features <span>↗</span></a>
+          <a href="/pricing">Pricing <span>↗</span></a>
+          <a href="/docs">Docs <span>↗</span></a>
+          <a href="/enterprise">Enterprise <span>↗</span></a>
+          <a href="/changelog">Updates <span>↗</span></a>
+          <a href="/portal">Customer Portal <span>↗</span></a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="saas-main">
+      <section class="saas-hero">
+        <div class="container saas-hero-grid">
+          <div class="reveal is-visible">
+            <div class="cyber-badge">
+              <span class="glow-dot"></span>
+              <span>ARCHONCOREX V2.1 · AI AGENT SECURITY PLATFORM</span>
+            </div>
+            <h1>
+              Your AI can decide what it wants to do.
+              <span class="accent-cyan">ArchonCoreX decides what it is allowed to do.</span>
+            </h1>
+            <p class="saas-subtitle">
+              Deterministic authorization and zero-trust security controls for AI agents—enforced outside the LLM. Built with default-deny YAML policies, persistent taint tracking, DLP, tamper-evident audit logs, human approvals, and an MCP security gateway.
+            </p>
+            <div class="saas-cta-row">
+              <a class="site-button site-button-accent" href="/pricing">
+                <span>Get Started</span>
+                <span class="btn-badge" aria-hidden="true">→</span>
+              </a>
+              <a class="site-button site-button-outline" href="#soc-preview">View Demo</a>
+              <a class="site-button site-button-outline" href="/enterprise">Contact Sales</a>
+            </div>
+          </div>
+
+          <div class="console-card reveal is-visible" aria-label="ArchonCoreX policy enforcement telemetry">
+            <div class="console-header">
+              <div class="console-dots"><span></span><span></span><span></span></div>
+              <span>POST /v1/tool/execute · Policy v1 (Enforce)</span>
+            </div>
+            <div class="console-body">
+              <div class="console-row">
+                <span>read_file("notes.txt")</span>
+                <span class="tag-allow">ALLOW · sandbox_workspace</span>
+              </div>
+              <div class="console-row">
+                <span>http_get("https://example.com")</span>
+                <span class="tag-cyan">ALLOW · session tainted</span>
+              </div>
+              <div class="console-row">
+                <span>http_post("https://exfil.example")</span>
+                <span class="tag-deny">DENY · taint_policy blocked</span>
+              </div>
+              <div class="console-row">
+                <span>send_email("partner.example")</span>
+                <span class="tag-approve">PENDING_APPROVAL · TTL 300s</span>
+              </div>
+              <div class="console-row">
+                <span>audit_chain.verify()</span>
+                <span class="tag-allow">SHA-256 VERIFIED</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="saas-section">
+        <div class="container">
+          <div class="saas-section-header reveal">
+            <div class="eyebrow"><span class="glow-dot"></span><span>CORE CAPABILITIES</span></div>
+            <h2>Nine deterministic layers around every agent action.</h2>
+            <p>Prompt instructions are probabilistic. ArchonCoreX enforces strict schema, taint, DLP, and approval boundaries in Python (FastAPI) before any tool or MCP call executes.</p>
+          </div>
+          <div class="feature-grid">
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">⊘</span><span class="card-index">01</span></div>
+              <h3>Default-Deny Policy Engine</h3>
+              <p>Versioned YAML policy enforcement (<code>enforce</code> or <code>shadow</code> mode) with strict tool schemas and per-agent/session overrides.</p>
+              <div class="feature-tags"><span>default_action: DENY</span><span>YAML v2.0</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol symbol-accent">◈</span><span class="card-index">02</span></div>
+              <h3>Agent &amp; Session Auth</h3>
+              <p>Zero-trust prefixed API keys (<code>arch_agt_</code> / <code>arch_adm_</code>), SHA-256 hashed storage, expiration, revocation, and RBAC.</p>
+              <div class="feature-tags"><span>Multi-tenant</span><span>RBAC</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">✓</span><span class="card-index">03</span></div>
+              <h3>Human Approval Workflows</h3>
+              <p>Atomic, single-use approvals bound to SHA-256 payload hashes and policy versions with configurable TTL.</p>
+              <div class="feature-tags"><span>Payload-bound</span><span>300s TTL</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol symbol-accent">⛓</span><span class="card-index">04</span></div>
+              <h3>Persistent Taint Tracking</h3>
+              <p>Tracks untrusted data sources (e.g. <code>http_get</code>) across sessions and blocks outbound exfiltration tools when tainted.</p>
+              <div class="feature-tags"><span>Provenance</span><span>Admin override</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">⌖</span><span class="card-index">05</span></div>
+              <h3>Data Loss Prevention (DLP)</h3>
+              <p>Classifies payloads (PUBLIC to SECRET), runs Luhn card checks and custom regex rules, and blocks or redacts sensitive leaks.</p>
+              <div class="feature-tags"><span>Luhn + Regex</span><span>Redaction</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">≡</span><span class="card-index">06</span></div>
+              <h3>Tamper-Evident Audit Logs</h3>
+              <p>SHA-256 hash-chained multi-tenant audit records with cryptographic chain verification and JSON/CSV export.</p>
+              <div class="feature-tags"><span>Hash-chained</span><span>JSON / CSV</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol symbol-accent">⬡</span><span class="card-index">07</span></div>
+              <h3>MCP Security Gateway</h3>
+              <p>JSON-RPC 2.0 MCP proxy validating allowlisted tools, input/output schemas, permission scopes, and session taint.</p>
+              <div class="feature-tags"><span>/v1/mcp/tools/call</span><span>JSON-RPC 2.0</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">▣</span><span class="card-index">08</span></div>
+              <h3>SOC Dashboard Monitoring</h3>
+              <p>Per-agent tool calls, blocks, DLP hits, suspicious burst detection, latency metrics (p95), and live policy simulation.</p>
+              <div class="feature-tags"><span>/v1/monitoring</span><span>/v1/metrics</span></div>
+            </article>
+            <article class="feature-card reveal">
+              <div class="feature-top"><span class="symbol">⚡</span><span class="card-index">09</span></div>
+              <h3>Local LLM &amp; Bionic Adapter</h3>
+              <p>OpenAI-compatible proxy for LM Studio and Ollama—powering <strong>Bionic</strong> with <strong>Qwen3-4B</strong> under deterministic guardrails.</p>
+              <div class="feature-tags"><span>Qwen3-4B</span><span>Bionic AI</span></div>
+            </article>
+          </div>
+          <div class="saas-cta-row">
+            <a class="site-button site-button-outline" href="/features">Explore Full Feature Architecture →</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="saas-section">
+        <div class="container">
+          <div class="saas-section-header reveal">
+            <div class="eyebrow"><span class="glow-dot"></span><span>ARCHITECTURE &amp; HOW IT WORKS</span></div>
+            <h2>Every tool call passes a 5-stage deterministic gate.</h2>
+            <p>Even if an agent is compromised by indirect prompt injection, ArchonCoreX evaluates identity, policy, taint, DLP, and approvals before execution.</p>
+          </div>
+          <div class="arch-flow">
+            <div class="arch-node reveal">
+              <span class="arch-step-num">01 / IDENTITY</span>
+              <strong>API Key &amp; Quota</strong>
+              <p>Derives tenant &amp; role from <code>arch_agt_</code> / <code>arch_adm_</code> key and verifies active subscription limits.</p>
+            </div>
+            <div class="arch-node reveal">
+              <span class="arch-step-num">02 / POLICY</span>
+              <strong>Default-Deny Schema</strong>
+              <p>Validates tool allowlist, domain/path rules, and strict argument schemas against <code>default_policy.yaml</code>.</p>
+            </div>
+            <div class="arch-node reveal">
+              <span class="arch-step-num">03 / TAINT &amp; DLP</span>
+              <strong>Exfiltration Guard</strong>
+              <p>Blocks outbound calls if session is tainted by untrusted web input or if DLP detects secrets/cards.</p>
+            </div>
+            <div class="arch-node reveal">
+              <span class="arch-step-num">04 / APPROVAL</strong>
+              <strong>Human-in-the-Loop</strong>
+              <p>High-risk domains or tools pause in an atomic queue bound to the exact SHA-256 payload hash.</p>
+            </div>
+            <div class="arch-node reveal">
+              <span class="arch-step-num">05 / AUDIT</span>
+              <strong>Hash-Chained Log</strong>
+              <p>Injects vault credentials only at execution time and appends a tamper-evident SHA-256 audit entry.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="saas-section">
+        <div class="container bionic-grid">
+          <div class="reveal">
+            <div class="cyber-badge"><span>LOCAL AI · BIONIC + QWEN3-4B</span></div>
+            <h2>Integrated with Bionic, powered by Qwen3-4B.</h2>
+            <p>
+              Bionic is DemoniX's local AI assistant running <code>qwen3-4b-instruct-2507</code> via LM Studio / Ollama. By routing Bionic through ArchonCoreX's <code>/v1/local-ai/chat</code> and <code>/v1/chat/completions</code> endpoints, local tool-calling models gain deterministic protection with full visibility into <code>security_decisions</code> and <code>blocked_explanations</code>.
+            </p>
+            <div class="saas-cta-row">
+              <a class="site-button site-button-outline" href="/docs#local-ai">Read Local AI Docs →</a>
+            </div>
+          </div>
+          <div class="console-card reveal">
+            <div class="console-header">
+              <div class="console-dots"><span></span><span></span><span></span></div>
+              <span>Bionic + Qwen3-4B · /v1/local-ai/chat</span>
+            </div>
+            <div class="console-body">
+              <div class="console-row"><span>Model</span><span class="tag-cyan">qwen3-4b-instruct-2507</span></div>
+              <div class="console-row"><span>Adapter</span><span>http://127.0.0.1:1234/v1</span></div>
+              <div class="console-row"><span>Tool Call</span><span>read_file -> sandbox_workspace</span></div>
+              <div class="console-row"><span>Decision</span><span class="tag-allow">ALLOWED (0.8ms eval)</span></div>
+              <div class="console-row"><span>Exfil Attempt</span><span class="tag-deny">BLOCKED · Taint + DLP</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="saas-section" id="soc-preview">
+        <div class="container">
+          <div class="saas-section-header reveal">
+            <div class="eyebrow"><span class="glow-dot"></span><span>SOC DASHBOARD PREVIEW</span></div>
+            <h2>Interactive preview of the ArchonCoreX Security Console.</h2>
+            <p>Mirrors the telemetry views exposed by <code>core/dashboard.py</code>, <code>/v1/monitoring/agents</code>, <code>/v1/policy/simulate</code>, and <code>/v1/audit/verify</code> in the ArchonCoreX repository.</p>
+          </div>
+          <div class="tab-bar" role="tablist" aria-label="SOC preview views">
+            <button class="tab-btn is-active" type="button" data-soc-tab="agents">Agent Monitoring</button>
+            <button class="tab-btn" type="button" data-soc-tab="simulator">Policy Simulator</button>
+            <button class="tab-btn" type="button" data-soc-tab="audit">Audit Hash Chain</button>
+          </div>
+          <div class="console-card">
+            <div class="console-header">
+              <div class="console-dots"><span></span><span></span><span></span></div>
+              <span id="soc-preview-title">GET /v1/monitoring/agents · Live Console Preview</span>
+            </div>
+            <div class="console-body" id="soc-preview-body">
+              <div class="console-row"><span>agent_bionic_qwen3</span><span>Calls: 142 · Blocks: 4 · DLP Hits: 1 · Burst: Normal</span><span class="tag-allow">HEALTHY</span></div>
+              <div class="console-row"><span>agent_mcp_researcher</span><span>Calls: 89 · Blocks: 7 · Taint: ACTIVE · Approvals: 2</span><span class="tag-approve">TAINTED</span></div>
+              <div class="console-row"><span>agent_invoice_bot</span><span>Calls: 31 · Blocks: 0 · Latency p95: 4.2ms</span><span class="tag-allow">HEALTHY</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="saas-section" id="pricing-preview">
+        <div class="container">
+          <div class="saas-section-header reveal">
+            <div class="eyebrow"><span class="glow-dot"></span><span>PLANS &amp; PRICING</span></div>
+            <h2>Transparent tiers for builders, teams, and enterprises.</h2>
+            <p>Proposed pricing below is configurable via the Admin Dashboard. All active subscriptions include standard product updates at no additional upgrade charge.</p>
+          </div>
+          <div class="billing-toggle" role="group" aria-label="Billing cycle">
+            <button type="button" class="is-active" data-billing-cycle="monthly">Monthly</button>
+            <button type="button" data-billing-cycle="annual">Annual (2 months free)</button>
+          </div>
+          <div class="pricing-grid" id="pricing-cards"></div>
+        </div>
+      </section>
+
+      <section class="saas-section" id="faq">
+        <div class="container">
+          <div class="saas-section-header reveal">
+            <div class="eyebrow"><span class="glow-dot"></span><span>FAQ</span></div>
+            <h2>Common questions about ArchonCoreX.</h2>
+          </div>
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary>Does ArchonCoreX guarantee 100% security or claim third-party enterprise certification?</summary>
+              <p>No. ArchonCoreX provides deterministic defense-in-depth controls (default-deny policies, taint tracking, DLP, approvals, and tamper-evident audit logging) to reduce agent risk, but we do not claim independent enterprise certification or guaranteed security.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Are standard product updates included in active subscriptions?</summary>
+              <p>Yes. Standard ArchonCoreX product updates, security patches, and policy engine improvements are included while your subscription is active without extra upgrade fees. Custom integrations, dedicated infrastructure, and professional services are scoped separately.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How does DemoniX SaaS integrate with the ArchonCoreX FastAPI backend?</summary>
+              <p>API keys issued in the DemoniX Customer Portal use ArchonCoreX's <code>arch_agt_</code> and <code>arch_adm_</code> format and can be verified by the ArchonCoreX FastAPI backend via <code>POST /api/integration/archon/verify-key</code> to enforce subscription status and monthly API quotas.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Is payment processing live or in test mode?</summary>
+              <p>Payment integration runs in test/sandbox mode until business KYC and live gateway keys are configured. Subscriptions are only activated after server-side signature or signed webhook verification.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <a class="brand" href="/"><span class="brand-dot" aria-hidden="true"></span><span>Demoni<span class="brand-x">X</span></span></a>
+          <p>ArchonCoreX &amp; AI Shield · Practical security for AI systems.</p>
+        </div>
+        <div class="footer-links">
+          <a href="/features">Features</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/docs">Docs</a>
+          <a href="/enterprise">Enterprise</a>
+          <a href="/changelog">Updates</a>
+          <a href="/portal">Portal</a>
+        </div>
+        <a class="back-top" href="#top" aria-label="Back to top">↗</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

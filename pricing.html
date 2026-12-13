@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pricing — ArchonCoreX by DemoniX</title>
+  <meta name="description" content="Compare ArchonCoreX plans: Developer, Startup Team, Business, and Enterprise custom annual licensing.">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/saas.css">
+  <script src="/script.js" defer></script>
+  <script src="/saas.js" defer></script>
+</head>
+<body data-page="pricing">
+  <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
+  <div class="scrim-overlay" aria-hidden="true"></div>
+  <div class="site" id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container">
+        <div class="nav-bar">
+          <a class="brand" href="/"><span class="brand-dot" aria-hidden="true"></span><span>Demoni<span class="brand-x">X</span></span></a>
+          <nav class="desktop-nav" aria-label="Primary navigation">
+            <a href="/archoncorex">ArchonCoreX</a>
+            <a href="/features">Features</a>
+            <a href="/pricing">Pricing</a>
+            <a href="/docs">Docs</a>
+            <a href="/enterprise">Enterprise</a>
+            <a href="/changelog">Updates</a>
+          </nav>
+          <div class="header-actions">
+            <a class="site-button site-button-light" href="/portal"><span>Customer Portal</span><span class="btn-badge" aria-hidden="true">↗</span></a>
+            <button class="site-button site-button-outline menu-toggle" id="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav"><span aria-hidden="true">☰</span></button>
+          </div>
+        </div>
+        <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden>
+          <a href="/">DemoniX Home <span>↗</span></a>
+          <a href="/archoncorex">ArchonCoreX <span>↗</span></a>
+          <a href="/features">Features <span>↗</span></a>
+          <a href="/pricing">Pricing <span>↗</span></a>
+          <a href="/docs">Docs <span>↗</span></a>
+          <a href="/enterprise">Enterprise <span>↗</span></a>
+          <a href="/portal">Customer Portal <span>↗</span></a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="saas-main">
+      <section class="saas-hero saas-hero-compact">
+        <div class="container">
+          <div class="cyber-badge"><span class="glow-dot"></span><span>CONFIGURABLE SAAS LICENSING</span></div>
+          <h1>ArchonCoreX Plans &amp; Pricing</h1>
+          <p class="saas-subtitle">
+            Proposed pilot pricing below is editable via the Admin Dashboard. Standard ArchonCoreX product updates are included while your subscription is active. Custom integrations, dedicated infrastructure, and professional services are scoped separately.
+          </p>
+        </div>
+      </section>
+
+      <section class="saas-section saas-section-compact">
+        <div class="container">
+          <div id="pricing-alert" class="alert-box" hidden></div>
+
+          <div class="billing-toggle" role="group" aria-label="Billing cycle">
+            <button type="button" class="is-active" data-billing-cycle="monthly">Monthly</button>
+            <button type="button" data-billing-cycle="annual">Annual (2 months free)</button>
+          </div>
+
+          <div class="pricing-grid" id="pricing-cards"></div>
+
+          <div id="checkout-sandbox-panel" class="glass-panel mt-4" hidden>
+            <h3>Server Order Created (Awaiting Verified Payment)</h3>
+            <p id="checkout-summary"></p>
+            <div class="alert-box">
+              <strong>Payment gateway not yet configured:</strong> Set <code>RAZORPAY_KEY_ID</code>, <code>RAZORPAY_KEY_SECRET</code>, and <code>RAZORPAY_WEBHOOK_SECRET</code> in <code>.env</code> to launch hosted test checkout. Subscription remains <code>pending_payment</code> until a server-verified signature or signed webhook (<code>POST /api/webhooks/razorpay</code>) is received.
+            </div>
+            <div class="saas-cta-row">
+              <a class="site-button site-button-outline" href="/portal">View Pending Order in Portal</a>
+              <button class="site-button site-button-outline" id="btn-cancel-checkout" type="button">Close</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div><a class="brand" href="/"><span class="brand-dot" aria-hidden="true"></span><span>Demoni<span class="brand-x">X</span></span></a><p>Transparent SaaS licensing for ArchonCoreX</p></div>
+        <div class="footer-links"><a href="/archoncorex">ArchonCoreX</a><a href="/enterprise">Enterprise</a><a href="/changelog">Updates</a><a href="/portal">Portal</a></div>
+        <a class="back-top" href="#top" aria-label="Back to top">↗</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

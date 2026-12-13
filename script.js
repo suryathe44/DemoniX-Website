@@ -175,21 +175,26 @@ function feedbackUrl(category, clarity, note) {
 }
 const form=document.getElementById("feedback-form");
 const review = document.getElementById("feedback-review");
+const reviewCancel = document.getElementById("review-cancel");
 
-form.addEventListener("submit", (e) => {
-  e.preventDefault();
-  if (!form.reportValidity()) return;
-  const data = new FormData(form);
-  const category = String(data.get("type") || "");
-  const note = String(data.get("note") || "").trim().slice(0, 500);
-  document.getElementById("review-category").textContent = category;
-  document.getElementById("review-note").textContent = note;
-  document.getElementById("review-link").href = feedbackUrl(category, String(data.get("clarity") || ""), note);
-  review.hidden = false;
-  document.getElementById("review-link").focus();
-});
+if (form && review) {
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    const data = new FormData(form);
+    const category = String(data.get("type") || "");
+    const note = String(data.get("note") || "").trim().slice(0, 500);
+    document.getElementById("review-category").textContent = category;
+    document.getElementById("review-note").textContent = note;
+    document.getElementById("review-link").href = feedbackUrl(category, String(data.get("clarity") || ""), note);
+    review.hidden = false;
+    document.getElementById("review-link").focus();
+  });
 
-document.getElementById("review-cancel").addEventListener("click", () => {
-  review.hidden = true;
-  form.querySelector('[type="submit"]').focus();
-});
+  if (reviewCancel) {
+    reviewCancel.addEventListener("click", () => {
+      review.hidden = true;
+      form.querySelector('[type="submit"]').focus();
+    });
+  }
+}
