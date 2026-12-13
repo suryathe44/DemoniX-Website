@@ -327,6 +327,55 @@ function seedDefaults(db) {
       VALUES (?, 'PILOT20', 'percent', 20, 'INR', 100, 1, ?)
     `).run("cpn_pilot20", ts);
   }
+
+  // Seed Business Plus plan if not present
+  if (!db.prepare("SELECT id FROM plans WHERE slug = 'business-plus'").get()) {
+    db.prepare(`
+      INSERT INTO plans (
+        id, slug, name, tagline, price_monthly_inr, price_annual_inr, price_range_label,
+        is_custom_pricing, is_active, api_limit_monthly, max_agents, max_users,
+        dashboard_access, audit_retention_days, approval_workflows, support_level,
+        deployment_options, includes_standard_updates, features_json, currency_prices_json, sort_order, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    `).run(
+      "plan_business_plus",
+      "business-plus",
+      "Business Plus",
+      "High-throughput multi-region agent governance with extended compliance retention.",
+      50000,
+      500000,
+      "₹50,000/month (proposed)",
+      5000000,
+      250,
+      100,
+      "Full SOC + Multi-Cluster Telemetry",
+      540,
+      "Multi-stage approvals & policy-version locks",
+      "Dedicated Security Engineer (4h SLA)",
+      "Private VPC / Dedicated Cluster",
+      JSON.stringify([
+        "Up to 250 agents & 100 team members",
+        "5,000,000 API calls / month",
+        "540-day tamper-evident audit retention",
+        "Custom DLP & MCP gateway policies",
+        "Standard product updates included"
+      ]),
+      JSON.stringify({ USD: { monthly: 600, annual: 6000 }, EUR: { monthly: 550, annual: 5500 }, GBP: { monthly: 475, annual: 4750 } }),
+      4,
+      ts
+    );
+    db.prepare("UPDATE plans SET sort_order = 5 WHERE slug = 'enterprise'").run();
+  }
+
+  // Seed DEMONIX75 Founding Customer Campaign (75% off first period, max 15 successful redemptions)
+  if (!db.prepare("SELECT id FROM coupons WHERE code = 'DEMONIX75'").get()) {
+    db.prepare(`
+      INSERT INTO coupons (
+        id, code, discount_type, discount_value, currency_code, max_redemptions,
+        is_active, campaign_status, first_period_only, requires_verified_user, created_at
+      ) VALUES (?, 'DEMONIX75', 'percent', 75, 'INR', 15, 1, 'active', 1, 1, ?)
+    `).run("cpn_demonix75", ts);
+  }
 }
 
 function recordAudit(db, { actorUserId = null, actorEmail = "", action, targetType = "", targetId = "", metadata = {}, ipAddress = "" }) {

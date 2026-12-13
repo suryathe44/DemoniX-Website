@@ -154,7 +154,10 @@
       const panel = document.getElementById("checkout-sandbox-panel");
       const summary = document.getElementById("checkout-summary");
       if (panel && summary) {
-        summary.textContent = `Plan: ${c.planName} (${c.billingCycle}) · Provider: ${c.provider.toUpperCase()} · Total: ${formatMinor(c.totalMinor, c.currency)} (Subtotal ${formatMinor(c.subtotalMinor, c.currency)}, Discount -${formatMinor(c.discountMinor, c.currency)}, Tax ${formatMinor(c.taxMinor, c.currency)}) · Order ID: ${c.orderId} · Mode: ${c.mode}`;
+        const renewalInfo = c.renewalTotalMinor && c.discountMinor > 0
+          ? ` · Subsequent Renewal: ${formatMinor(c.renewalTotalMinor, c.currency)}`
+          : "";
+        summary.textContent = `Plan: ${c.planName} (${c.billingCycle}) · Provider: ${c.provider.toUpperCase()} · Original: ${formatMinor(c.subtotalMinor, c.currency)} · Discount: -${formatMinor(c.discountMinor, c.currency)} · Tax: ${formatMinor(c.taxMinor, c.currency)} · Final First-Period Total: ${formatMinor(c.totalMinor, c.currency)}${renewalInfo} · Order ID: ${c.orderId}`;
         panel.hidden = false;
         panel.scrollIntoView({ behavior: "smooth" });
       }
@@ -188,9 +191,55 @@
       });
     }
 
+    const couponInput = document.getElementById("pricing-coupon");
+    async function refreshPricePreview() {
+      const previewPanel = document.getElementById("price-preview-panel");
+      if (!previewPanel || !couponInput) return;
+      const code = couponInput.value.trim().toUpperCase();
+      if (!code) {
+        previewPanel.hidden = true;
+        return;
+      }
+      const samplePlan = cachedPlans.find((p) => !p.is_custom_pricing);
+      if (!samplePlan) return;
+      try {
+        const p = await api("/api/billing/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            planSlug: samplePlan.slug,
+            billingCycle,
+            currency: selectedCurrency,
+            couponCode: code
+          })
+        });
+        const remText = p.remainingRedemptions !== null ? ` (${p.remainingRedemptions} of ${p.maxRedemptions} remaining)` : "";
+        previewPanel.textContent = `Coupon ${code}${remText} preview on ${samplePlan.name}: Original ${formatMinor(p.subtotalMinor, selectedCurrency)} → Discount -${formatMinor(p.discountMinor, selectedCurrency)} → First-Period Total (incl. tax) ${formatMinor(p.totalMinor, selectedCurrency)} · Subsequent Renewals: ${formatMinor(p.renewalTotalMinor, selectedCurrency)}.`;
+        previewPanel.hidden = false;
+      } catch (err) {
+        previewPanel.textContent = err.message;
+        previewPanel.hidden = false;
+      }
+    }
+
+    if (couponInput) {
+      couponInput.addEventListener("change", refreshPricePreview);
+      couponInput.addEventListener("blur", refreshPricePreview);
+    }
+
     try {
       const data = await api("/api/plans");
       cachedPlans = data.plans || [];
+      const banner = document.getElementById("campaign-banner");
+      if (banner && data.foundingCampaign) {
+        const fc = data.foundingCampaign;
+        if (fc.campaignStatus === "active" && fc.remainingRedemptions > 0) {
+          banner.textContent = `Founding Customer Campaign (${fc.code}): ${fc.discountPercent}% off your first billing period across Developer, Startup Team, Business & Business Plus — ${fc.remainingRedemptions} of ${fc.maxRedemptions} redemptions remaining. Enterprise requires admin approval.`;
+          banner.hidden = false;
+        } else if (fc.campaignStatus === "paused") {
+          banner.textContent = `Founding Customer Campaign (${fc.code}) is currently paused.`;
+          banner.hidden = false;
+        }
+      }
       renderPlans();
     } catch (err) {
       showAlert("pricing-alert", err.message, "error");
@@ -796,7 +845,19 @@
           tr.appendChild(el("td", { text: c.discount_type }));
           tr.appendChild(el("td", { text: String(c.discount_value) }));
           tr.appendChild(el("td", { text: `${c.redemptions_count} / ${c.max_redemptions || "∞"}` }));
-          tr.appendChild(el("td", {}, [statusPill(c.is_active ? "active" : "expired")]));
+          const cStatus = c.campaign_status || (c.is_active ? "active" : "deactivated");
+          tr.appendChild(el("td", {}, [statusPill(cStatus)]));
+          const tdAct = el("td");
+          for (const [label, nextSt] of [["Enable", "active"], ["Pause", "paused"], ["Deactivate", "deactivated"]]) {
+            if (cStatus === nextSt) continue;
+            const b = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: label });
+            b.addEventListener("click", async () => {
+              await api(`/api/admin/coupons/${c.id}/status`, { method: "POST", body: JSON.stringify({ status: nextSt }) });
+              loadAdmin();
+            });
+            tdAct.appendChild(b);
+          }
+          tr.appendChild(tdAct);
           cpnBody.appendChild(tr);
         }
 

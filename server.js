@@ -43,6 +43,7 @@ const {
   createCoupon,
   createEnterpriseLead,
   getAdminOverview,
+  setCouponCampaignStatus,
   setUserStatus,
   toggleCurrency,
   togglePaymentProvider,
@@ -93,7 +94,7 @@ const securityHeaders = Object.freeze({
 function createApp(options = {}) {
   const db = createDatabase(options.dbPath);
   const adapters = options.adapters || defaultAdapters;
-  const authLimiter = new SlidingWindowRateLimiter(60_000, 30);
+  const authLimiter = new SlidingWindowRateLimiter(60_000, options.authLimit || 80);
   const apiLimiter = new SlidingWindowRateLimiter(60_000, 120);
 
   function requireAuth(req, res) {
@@ -155,7 +156,20 @@ function createApp(options = {}) {
           const currencies = db.prepare("SELECT * FROM currencies WHERE is_active = 1 ORDER BY code ASC").all();
           const providers = db.prepare("SELECT id, name, is_enabled, mode, account_verified, supported_currencies_json FROM payment_providers").all()
             .map((pr) => ({ ...pr, supported_currencies: JSON.parse(pr.supported_currencies_json || "[]") }));
-          sendJson(response, 200, { plans, currencies, providers });
+          const cpn = db.prepare("SELECT * FROM coupons WHERE code = 'DEMONIX75'").get();
+          let foundingCampaign = null;
+          if (cpn) {
+            const used = db.prepare("SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id = ? AND status = 'succeeded'").get(cpn.id).count;
+            foundingCampaign = {
+              code: cpn.code,
+              discountPercent: cpn.discount_value,
+              maxRedemptions: cpn.max_redemptions,
+              usedRedemptions: used,
+              remainingRedemptions: Math.max(0, cpn.max_redemptions - used),
+              campaignStatus: cpn.campaign_status
+            };
+          }
+          sendJson(response, 200, { plans, currencies, providers, foundingCampaign });
           return;
         }
 
@@ -507,6 +521,14 @@ function createApp(options = {}) {
           if (pathname === "/api/admin/coupons" && request.method === "POST") {
             const { data } = await readJsonBody(request);
             const result = createCoupon(db, adminSession.user, data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const couponStatusMatch = pathname.match(/^\/api\/admin\/coupons\/([^/]+)\/status$/);
+          if (couponStatusMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = setCouponCampaignStatus(db, adminSession.user, couponStatusMatch[1], data.status, ip);
             sendJson(response, result.status, result.error ? { error: result.error } : result);
             return;
           }

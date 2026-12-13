@@ -32,7 +32,33 @@ function getPlanAmountMinor(plan, billingCycle, currency) {
   return Math.round(Number(entry[cycle]) * 100);
 }
 
-function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "INR", couponCode = "" }) {
+function getCouponStats(db, coupon) {
+  if (!coupon) return { maxRedemptions: 0, usedCount: 0, remainingCount: null };
+  const succeeded = db.prepare(`
+    SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id = ? AND status = 'succeeded'
+  `).get(coupon.id).count;
+  const max = Number(coupon.max_redemptions || 0);
+  return {
+    maxRedemptions: max,
+    usedCount: succeeded,
+    remainingCount: max > 0 ? Math.max(0, max - succeeded) : null
+  };
+}
+
+function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "INR", couponCode = "", user = null, enforceUserCheck = false }) {
+  const cleanCode = cleanString(couponCode, 40).toUpperCase();
+
+  if (plan.slug === "enterprise" || plan.is_custom_pricing) {
+    if (cleanCode) {
+      return {
+        error: "Enterprise discounts require administrator approval. Please submit a request on /enterprise.",
+        status: 403,
+        requiresAdminApproval: true
+      };
+    }
+    return { error: "Enterprise plans use custom pricing.", status: 400 };
+  }
+
   const subtotalMinor = getPlanAmountMinor(plan, billingCycle, currency);
   if (subtotalMinor <= 0) {
     return { error: `No pricing configured for ${plan.name} in ${currency}.`, status: 400 };
@@ -40,18 +66,40 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
 
   let discountMinor = 0;
   let coupon = null;
-  const cleanCode = cleanString(couponCode, 40).toUpperCase();
+  let couponStats = null;
+
   if (cleanCode) {
-    coupon = db.prepare("SELECT * FROM coupons WHERE code = ? AND is_active = 1").get(cleanCode);
+    coupon = db.prepare("SELECT * FROM coupons WHERE code = ?").get(cleanCode);
     if (!coupon) {
-      return { error: "Invalid or inactive coupon code.", status: 400 };
+      return { error: "Invalid coupon code.", status: 400 };
+    }
+    if (coupon.campaign_status === "paused") {
+      return { error: `Coupon campaign ${cleanCode} is currently paused.`, status: 400 };
+    }
+    if (coupon.campaign_status === "deactivated" || !coupon.is_active) {
+      return { error: `Coupon campaign ${cleanCode} is no longer active.`, status: 400 };
     }
     if (coupon.valid_until && new Date(coupon.valid_until).getTime() <= Date.now()) {
       return { error: "Coupon has expired.", status: 400 };
     }
-    if (coupon.max_redemptions > 0 && coupon.redemptions_count >= coupon.max_redemptions) {
-      return { error: "Coupon redemption limit reached.", status: 400 };
+
+    couponStats = getCouponStats(db, coupon);
+    if (couponStats.maxRedemptions > 0 && couponStats.remainingCount <= 0) {
+      return { error: `Coupon ${cleanCode} has reached its maximum limit of ${couponStats.maxRedemptions} redemptions.`, status: 409 };
     }
+
+    if (enforceUserCheck && coupon.requires_verified_user) {
+      if (!user || !user.email_verified) {
+        return { error: `Email verification is required to redeem ${cleanCode}. Verify your email in the Customer Portal first.`, status: 403 };
+      }
+      const prior = db.prepare(`
+        SELECT status FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ? AND status = 'succeeded'
+      `).get(coupon.id, user.id);
+      if (prior) {
+        return { error: `You have already redeemed ${cleanCode}. Limit is 1 redemption per verified customer.`, status: 409 };
+      }
+    }
+
     if (coupon.discount_type === "percent") {
       discountMinor = Math.round((subtotalMinor * coupon.discount_value) / 100);
     } else if (coupon.discount_type === "fixed") {
@@ -67,11 +115,20 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
   const taxMinor = Math.round((taxableMinor * taxBps) / 10000);
   const totalMinor = taxableMinor + taxMinor;
 
+  const renewalTaxMinor = Math.round((subtotalMinor * taxBps) / 10000);
+  const renewalTotalMinor = subtotalMinor + renewalTaxMinor;
+
   return {
     subtotalMinor,
     discountMinor,
     taxMinor,
     totalMinor,
+    renewalSubtotalMinor: subtotalMinor,
+    renewalTaxMinor,
+    renewalTotalMinor,
+    firstPeriodOnly: coupon ? Boolean(coupon.first_period_only) : false,
+    remainingRedemptions: couponStats ? couponStats.remainingCount : null,
+    maxRedemptions: couponStats ? couponStats.maxRedemptions : null,
     coupon
   };
 }
@@ -164,9 +221,16 @@ async function createCheckoutOrder(
 
   const plan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(cleanString(planSlug, 64));
   if (!plan) return { error: "Selected plan not found or inactive.", status: 404 };
-  if (plan.is_custom_pricing) {
-    return { error: "Enterprise plans require custom pricing. Please submit an inquiry on /enterprise.", status: 400 };
-  }
+
+  const pricing = calculatePlanPrice(db, {
+    plan,
+    billingCycle: cycle,
+    currency: curCode,
+    couponCode,
+    user,
+    enforceUserCheck: true
+  });
+  if (pricing.error) return pricing;
 
   const route = selectPaymentProvider(db, {
     currency: curCode,
@@ -174,9 +238,6 @@ async function createCheckoutOrder(
     requestedProvider
   });
   if (route.error) return route;
-
-  const pricing = calculatePlanPrice(db, { plan, billingCycle: cycle, currency: curCode, couponCode });
-  if (pricing.error) return pricing;
 
   const ts = nowIso();
   const orderId = generateId("ord");
@@ -236,7 +297,26 @@ async function createCheckoutOrder(
     `).run(txId, user.id, subId, plan.id, route.provider, gatewayOrder.providerOrderId, Math.round(pricing.totalMinor / 100), curCode, ts, ts);
 
     if (pricing.coupon) {
-      db.prepare("UPDATE coupons SET redemptions_count = redemptions_count + 1 WHERE id = ?").run(pricing.coupon.id);
+      const stats = getCouponStats(db, pricing.coupon);
+      if (stats.maxRedemptions > 0 && stats.remainingCount <= 0) {
+        throw Object.assign(new Error("Coupon redemption limit reached."), { statusCode: 409 });
+      }
+      const existingRed = db.prepare("SELECT id, status FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?")
+        .get(pricing.coupon.id, user.id);
+      if (existingRed) {
+        if (existingRed.status === "succeeded") {
+          throw Object.assign(new Error("Coupon already redeemed by this customer."), { statusCode: 409 });
+        }
+        db.prepare(`
+          UPDATE coupon_redemptions SET order_id = ?, plan_slug = ?, provider = ?, status = 'reserved', updated_at = ?
+          WHERE id = ?
+        `).run(orderId, plan.slug, route.provider, ts, existingRed.id);
+      } else {
+        db.prepare(`
+          INSERT INTO coupon_redemptions (id, coupon_id, user_id, order_id, plan_slug, provider, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'reserved', ?, ?)
+        `).run(generateId("crd"), pricing.coupon.id, user.id, orderId, plan.slug, route.provider, ts, ts);
+      }
     }
 
     db.exec("COMMIT;");
@@ -271,6 +351,9 @@ async function createCheckoutOrder(
       discountMinor: pricing.discountMinor,
       taxMinor: pricing.taxMinor,
       totalMinor: pricing.totalMinor,
+      renewalTotalMinor: pricing.renewalTotalMinor,
+      firstPeriodOnly: pricing.firstPeriodOnly,
+      remainingRedemptions: pricing.remainingRedemptions,
       amountInr: Math.round(pricing.totalMinor / 100),
       provider: route.provider,
       gateway: route.provider,
@@ -320,6 +403,28 @@ function activateSubscriptionFromVerifiedPayment(
   let invoice;
   try {
     db.prepare("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?").run(ts, order.id);
+
+    if (order.coupon_id) {
+      const coupon = db.prepare("SELECT * FROM coupons WHERE id = ?").get(order.coupon_id);
+      if (coupon) {
+        const stats = getCouponStats(db, coupon);
+        if (stats.maxRedemptions > 0 && stats.usedCount >= stats.maxRedemptions) {
+          throw Object.assign(new Error(`Coupon ${coupon.code} maximum redemptions (${stats.maxRedemptions}) reached.`), { statusCode: 409 });
+        }
+        const existingRed = db.prepare("SELECT id FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?")
+          .get(coupon.id, order.user_id);
+        if (existingRed) {
+          db.prepare("UPDATE coupon_redemptions SET status = 'succeeded', order_id = ?, updated_at = ? WHERE id = ?")
+            .run(order.id, ts, existingRed.id);
+        } else {
+          db.prepare(`
+            INSERT INTO coupon_redemptions (id, coupon_id, user_id, order_id, plan_slug, provider, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'succeeded', ?, ?)
+          `).run(generateId("crd"), coupon.id, order.user_id, order.id, plan.slug, order.provider, ts, ts);
+        }
+        db.prepare("UPDATE coupons SET redemptions_count = ? WHERE id = ?").run(stats.usedCount + 1, coupon.id);
+      }
+    }
 
     db.prepare(`
       UPDATE transactions
@@ -447,6 +552,10 @@ function handleFailedPayment(db, { providerOrderId, internalOrderId = null, prov
     // Out-of-order guard: do not downgrade an already paid order
     if (order.status !== "paid") {
       db.prepare("UPDATE orders SET status = 'failed', updated_at = ? WHERE id = ?").run(ts, order.id);
+      if (order.coupon_id) {
+        db.prepare("UPDATE coupon_redemptions SET status = 'released', updated_at = ? WHERE order_id = ? AND status = 'reserved'")
+          .run(ts, order.id);
+      }
     }
     if (tx && tx.status !== "captured") {
       db.prepare(`

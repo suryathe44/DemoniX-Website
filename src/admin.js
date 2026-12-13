@@ -208,6 +208,29 @@ function createCoupon(db, adminUser, body, ipAddress = "") {
   return { status: 201, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(id) };
 }
 
+function setCouponCampaignStatus(db, adminUser, couponId, status, ipAddress = "") {
+  if (!["active", "paused", "deactivated"].includes(status)) {
+    return { error: "Status must be active, paused, or deactivated.", status: 400 };
+  }
+  const coupon = db.prepare("SELECT * FROM coupons WHERE id = ? OR code = ?").get(couponId, String(couponId).toUpperCase());
+  if (!coupon) return { error: "Coupon not found.", status: 404 };
+
+  const isActive = status === "active" ? 1 : 0;
+  db.prepare("UPDATE coupons SET campaign_status = ?, is_active = ? WHERE id = ?").run(status, isActive, coupon.id);
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: `admin.coupon_${status}`,
+    targetType: "coupon",
+    targetId: coupon.id,
+    metadata: { code: coupon.code, campaign_status: status },
+    ipAddress
+  });
+
+  return { status: 200, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(coupon.id) };
+}
+
 function updatePlan(db, adminUser, planId, body, ipAddress = "") {
   const plan = db.prepare("SELECT * FROM plans WHERE id = ? OR slug = ?").get(planId, planId);
   if (!plan) return { error: "Plan not found.", status: 404 };
@@ -389,5 +412,6 @@ module.exports = {
   createChangelogEntry,
   togglePaymentProvider,
   toggleCurrency,
-  createCoupon
+  createCoupon,
+  setCouponCampaignStatus
 };
