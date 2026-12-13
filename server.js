@@ -146,6 +146,24 @@ function createApp(options = {}) {
       return;
     }
 
+    if (pathname === "/pricing") {
+      response.setHeader(
+        "Content-Security-Policy",
+        [
+          "default-src 'self'",
+          "script-src 'self' https://checkout.razorpay.com",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: https://*.razorpay.com",
+          "connect-src 'self' https://lumberjack.razorpay.com https://api.razorpay.com",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "frame-src https://api.razorpay.com https://checkout.razorpay.com",
+          "frame-ancestors 'none'",
+          "form-action 'self'"
+        ].join("; ")
+      );
+    }
+
     const ip = getClientIp(request);
 
     try {

@@ -151,6 +151,50 @@
         window.location.href = c.checkoutUrl;
         return;
       }
+      if (c.provider === "razorpay" && c.providerConfigured && typeof window.Razorpay === "function") {
+        const rzp = new window.Razorpay({
+          key: c.keyId,
+          amount: c.totalMinor,
+          currency: c.currency,
+          name: "DemoniX",
+          description: `ArchonCoreX — ${c.planName} (${c.billingCycle})`,
+          order_id: c.providerOrderId,
+          prefill: {
+            name: me.user.name || "",
+            email: me.user.email || ""
+          },
+          theme: { color: "#246bff" },
+          handler: async function (response) {
+            try {
+              const verifyRes = await api("/api/billing/verify", {
+                method: "POST",
+                body: JSON.stringify({
+                  orderId: response.razorpay_order_id,
+                  paymentId: response.razorpay_payment_id,
+                  signature: response.razorpay_signature
+                })
+              });
+              if (verifyRes.activated) {
+                showAlert("pricing-alert", "Payment verified! Subscription activated. Redirecting to Customer Portal...", "success");
+                setTimeout(() => { window.location.href = "/portal"; }, 1200);
+              }
+            } catch (err) {
+              showAlert("pricing-alert", `Verification failed: ${err.message}`, "error");
+            }
+          },
+          modal: {
+            ondismiss: function () {
+              showAlert("pricing-alert", "Payment modal closed. Order remains pending until payment is completed.", "info");
+            }
+          }
+        });
+        rzp.on("payment.failed", function (resp) {
+          const msg = (resp && resp.error && resp.error.description) || "Payment failed. Please try again.";
+          showAlert("pricing-alert", `Payment failed: ${msg}`, "error");
+        });
+        rzp.open();
+        return;
+      }
       const panel = document.getElementById("checkout-sandbox-panel");
       const summary = document.getElementById("checkout-summary");
       if (panel && summary) {
