@@ -10,6 +10,7 @@ const { selectPaymentProvider } = require("./payments/router");
 const { getBusinessInfo } = require("./invoices");
 const { sendTransactionalEmail } = require("./notifications");
 const { runPurchaseToDeliveryProvisioning } = require("./provisioning");
+const { syncToGoogleSheets } = require("./sheetsSync");
 
 const defaultAdapters = {
   razorpay: new RazorpayAdapter(),
@@ -578,6 +579,20 @@ function activateSubscriptionFromVerifiedPayment(
     templateKey: "invoice_generated",
     context: { invoiceNumber: invoice.invoice_number, amountDisplay }
   });
+
+  syncToGoogleSheets("payment_receipt_invoice", {
+    invoiceNumber: invoice.invoice_number,
+    email: user.email,
+    name: user.name,
+    planName: plan.name,
+    billingCycle: sub.billing_cycle,
+    deliveryModel: order.delivery_model || "hosted_saas",
+    currency: order.currency,
+    amountDisplay,
+    provider: order.provider,
+    providerPaymentId,
+    periodEnd: periodEnd.slice(0, 10)
+  }).catch(() => {});
 
   recordAudit(db, {
     actorUserId: sub.user_id,

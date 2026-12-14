@@ -5,6 +5,7 @@ const { cleanString, generateId, generateToken, hashPassword, nowIso } = require
 const { recordAudit } = require("./db");
 const { createSession, sanitizeUser } = require("./auth");
 const { sendTransactionalEmail } = require("./notifications");
+const { syncToGoogleSheets } = require("./sheetsSync");
 
 function getGoogleClientId() {
   return (process.env.GOOGLE_CLIENT_ID || "").trim();
@@ -98,6 +99,14 @@ async function authenticateWithGoogle(db, { credential, verifier = verifyGoogleI
         templateKey: "welcome_provisioned",
         context: { organizationName: name, planName: "DemoniX Account", deliveryModel: "portal" }
       });
+
+      syncToGoogleSheets("customer_registered", {
+        userId: user.id,
+        name,
+        email,
+        authProvider: "google",
+        emailVerified: true
+      }).catch(() => {});
     }
   } else {
     if (user.status !== "active") {

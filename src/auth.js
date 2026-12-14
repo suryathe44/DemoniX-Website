@@ -12,6 +12,7 @@ const {
 } = require("./security");
 const { recordAudit } = require("./db");
 const { parseCookies } = require("./httpHelpers");
+const { syncToGoogleSheets } = require("./sheetsSync");
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -152,6 +153,14 @@ function registerUser(db, { email, name, company, password }, ipAddress = "") {
 
   const user = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
   const session = createSession(db, userId, ipAddress);
+
+  syncToGoogleSheets("customer_registered", {
+    userId,
+    name: cleanName,
+    email: normalizedEmail,
+    authProvider: "local",
+    emailVerified: false
+  }).catch(() => {});
 
   return {
     status: 201,

@@ -8,6 +8,7 @@ const { createApiKey } = require("./keys");
 const { issueSignedLicense } = require("./licensing");
 const { createShortLivedDownloadToken } = require("./packages");
 const { sendTransactionalEmail } = require("./notifications");
+const { syncToGoogleSheets } = require("./sheetsSync");
 
 function runPurchaseToDeliveryProvisioning(db, orderId, ipAddress = "") {
   const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(orderId);
@@ -177,6 +178,15 @@ function runPurchaseToDeliveryProvisioning(db, orderId, ipAddress = "") {
         }
       });
     }
+
+    syncToGoogleSheets("delivery_provisioned", {
+      orderId: order.id,
+      email: user.email,
+      organizationName: org.name,
+      deliveryModel,
+      licenseKeyId: issuedLicense ? issuedLicense.license_key_id : "",
+      deploymentCount: createdDeployments.length
+    }).catch(() => {});
 
     recordAudit(db, {
       actorUserId: user.id,
