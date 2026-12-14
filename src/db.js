@@ -304,17 +304,19 @@ function seedDefaults(db) {
     const stripeVerified = process.env.STRIPE_ACCOUNT_VERIFIED === "true" ? 1 : 0;
     insProv.run("stripe", "Stripe", stripeVerified, "test", stripeVerified, JSON.stringify(["USD", "EUR", "GBP", "INR"]), ts);
     const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
-    insProv.run("paypal", "PayPal", paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+    const paypalMode = (process.env.PAYPAL_MODE || process.env.PAYPAL_ENVIRONMENT || "sandbox").toLowerCase() === "live" ? "live" : "test";
+    insProv.run("paypal", "PayPal", paypalVerified, paypalMode, paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
     const upiEnabled = process.env.DIRECT_UPI_ID ? 1 : 0;
     insProv.run("direct_upi", "Direct UPI (QR + UTR)", upiEnabled, "live", upiEnabled, JSON.stringify(["INR"]), ts);
   } else {
     const hasPaypal = db.prepare("SELECT id FROM payment_providers WHERE id = 'paypal'").get();
     if (!hasPaypal) {
       const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
+      const paypalMode = (process.env.PAYPAL_MODE || process.env.PAYPAL_ENVIRONMENT || "sandbox").toLowerCase() === "live" ? "live" : "test";
       db.prepare(`
         INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
         VALUES ('paypal', 'PayPal', ?, ?, ?, ?, ?)
-      `).run(paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+      `).run(paypalVerified, paypalMode, paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
     }
     const hasUpi = db.prepare("SELECT id FROM payment_providers WHERE id = 'direct_upi'").get();
     if (!hasUpi) {

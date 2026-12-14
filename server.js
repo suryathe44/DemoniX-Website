@@ -492,7 +492,10 @@ function createApp(options = {}) {
           const session = requireAuth(request, response);
           if (!session) return;
           const { data } = await readJsonBody(request);
-          const result = await createCheckoutOrder(db, session.user, data, ip, adapters);
+          const proto = String(request.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
+          const host = request.headers.host || "";
+          const derivedBase = process.env.APP_BASE_URL || (host ? `${proto}://${host}` : "");
+          const result = await createCheckoutOrder(db, session.user, { ...data, baseUrl: derivedBase }, ip, adapters);
           sendJson(response, result.status, result.error ? { error: result.error } : { checkout: result.checkout, idempotent: Boolean(result.idempotent) });
           return;
         }

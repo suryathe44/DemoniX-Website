@@ -75,7 +75,7 @@
             </div>
 
             <div id="admin-tab-providers" class="glass-panel" hidden>
-              <h3>Payment Providers (Razorpay &amp; Stripe)</h3>
+              <h3>Payment Providers (PayPal)</h3>
               <div class="table-wrap mt-2">
                 <table class="data-table">
                   <thead><tr><th>Provider</th><th>Enabled</th><th>Verified Account</th><th>Mode</th><th>Currencies</th><th>Action</th></tr></thead>
@@ -172,12 +172,14 @@
             </div>
 
             <div id="admin-tab-subscriptions" class="glass-panel" hidden>
-              <h3>Pending Direct UPI Verifications</h3>
-              <div class="table-wrap mt-2 mb-2">
-                <table class="data-table">
-                  <thead><tr><th>Order</th><th>Customer</th><th>Plan</th><th>Amount</th><th>UTR</th><th>Status</th><th>Action</th></tr></thead>
-                  <tbody id="admin-upi-tbody"></tbody>
-                </table>
+              <div hidden>
+                <h3>Pending Direct UPI Verifications</h3>
+                <div class="table-wrap mt-2 mb-2">
+                  <table class="data-table">
+                    <thead><tr><th>Order</th><th>Customer</th><th>Plan</th><th>Amount</th><th>UTR</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody id="admin-upi-tbody"></tbody>
+                  </table>
+                </div>
               </div>
               <h3>Subscriptions</h3>
               <div class="table-wrap mt-2">

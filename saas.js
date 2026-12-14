@@ -3,7 +3,7 @@
 (function () {
   const page = document.body.dataset.page || "";
   let billingCycle = "monthly";
-  let selectedCurrency = "INR";
+  let selectedCurrency = "USD";
   let cachedPlans = [];
   let cachedChangelog = [];
 
@@ -257,6 +257,7 @@
 
     const curSelect = document.getElementById("pricing-currency");
     if (curSelect) {
+      selectedCurrency = curSelect.value || "USD";
       curSelect.addEventListener("change", () => {
         selectedCurrency = curSelect.value;
         renderPlans();
@@ -1147,10 +1148,10 @@
           plansList.appendChild(row);
         }
 
-        // Providers
+        // Providers (show PayPal only on screen for now)
         const provBody = document.getElementById("admin-providers-tbody");
         provBody.textContent = "";
-        for (const pr of data.paymentProviders || []) {
+        for (const pr of (data.paymentProviders || []).filter((p) => p.id === "paypal")) {
           const tr = el("tr");
           tr.appendChild(el("td", { text: pr.name }));
           tr.appendChild(el("td", { text: pr.is_enabled ? "Enabled" : "Disabled" }));

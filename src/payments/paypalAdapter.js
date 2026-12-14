@@ -58,34 +58,47 @@ class PayPalAdapter {
     }
 
     const baseAppUrl = process.env.APP_BASE_URL || "http://127.0.0.1:5175";
-    const purchaseUnit = {
-      reference_id: orderId,
-      custom_id: orderId,
-      description: `ArchonCoreX — ${planName} (${billingCycle})`,
-      amount: {
-        currency_code: currency.toUpperCase(),
-        value: (Number(amountMinor) / 100).toFixed(2)
+    const buildPayload = (includePayee) => {
+      const unit = {
+        reference_id: orderId,
+        custom_id: orderId,
+        description: `ArchonCoreX — ${planName} (${billingCycle})`,
+        amount: {
+          currency_code: currency.toUpperCase(),
+          value: (Number(amountMinor) / 100).toFixed(2)
+        }
+      };
+      if (includePayee && cfg.businessEmail) {
+        unit.payee = { email_address: cfg.businessEmail };
       }
-    };
-    if (cfg.businessEmail) {
-      purchaseUnit.payee = { email_address: cfg.businessEmail };
-    }
-    const res = await fetch(`${cfg.baseUrl}/v2/checkout/orders`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+      return {
         intent: "CAPTURE",
-        purchase_units: [purchaseUnit],
+        purchase_units: [unit],
         application_context: {
           brand_name: "DemoniX",
           return_url: successUrl || `${baseAppUrl}/portal?paypal_return=1&order_id=${encodeURIComponent(orderId)}`,
           cancel_url: cancelUrl || `${baseAppUrl}/pricing?checkout=cancelled`
         }
-      })
-    });
+      };
+    };
+
+    const shouldIncludePayee = Boolean(
+      cfg.businessEmail && (cfg.environment === "live" || cfg.businessEmail.endsWith("@business.example.com"))
+    );
+    const sendOrderRequest = (includePayee) =>
+      fetch(`${cfg.baseUrl}/v2/checkout/orders`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(buildPayload(includePayee))
+      });
+
+    let res = await sendOrderRequest(shouldIncludePayee);
+    if (!res.ok && res.status === 422 && shouldIncludePayee) {
+      res = await sendOrderRequest(false);
+    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -94,7 +107,7 @@ class PayPalAdapter {
 
     const order = await res.json();
     const approveLink = Array.isArray(order.links)
-      ? order.links.find((l) => l.rel === "approve")
+      ? order.links.find((l) => l.rel === "approve" || l.rel === "payer-action")
       : null;
 
     return {

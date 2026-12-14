@@ -233,7 +233,7 @@ function syncEntitlement(db, subscription, plan) {
 async function createCheckoutOrder(
   db,
   user,
-  { planSlug, billingCycle = "monthly", currency, provider: requestedProvider = null, deliveryModel = "hosted_saas", couponCode = "", idempotencyKey = "" },
+  { planSlug, billingCycle = "monthly", currency, provider: requestedProvider = null, deliveryModel = "hosted_saas", couponCode = "", idempotencyKey = "", baseUrl = "" },
   ipAddress = "",
   adapters = defaultAdapters
 ) {
@@ -303,6 +303,7 @@ async function createCheckoutOrder(
 
   let gatewayOrder;
   try {
+    const cleanBase = baseUrl ? String(baseUrl).replace(/\/+$/, "") : "";
     gatewayOrder = await adapter.createOrder({
       orderId,
       planName: plan.name,
@@ -310,6 +311,8 @@ async function createCheckoutOrder(
       amountMinor: pricing.totalMinor,
       currency: curCode,
       customerEmail: user.email,
+      successUrl: cleanBase ? `${cleanBase}/portal?paypal_return=1&order_id=${encodeURIComponent(orderId)}` : undefined,
+      cancelUrl: cleanBase ? `${cleanBase}/pricing?checkout=cancelled` : undefined,
       notes: { internal_order_id: orderId, user_id: user.id, plan: plan.slug }
     });
   } catch (err) {
