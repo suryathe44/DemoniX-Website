@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/saas.css">
   <script src="/script.js" defer></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="/saas.js" defer></script>
 </head>
 <body data-page="portal">
@@ -57,6 +58,10 @@
 
           <!-- Auth Section (shown when logged out) -->
           <div id="auth-view" class="glass-panel max-w-560" hidden>
+            <div id="google-signin-section" class="mb-2" hidden>
+              <div id="google-signin-button"></div>
+              <p class="text-xs text-subtle mt-1">Or sign in with your DemoniX email &amp; password below:</p>
+            </div>
             <div class="tab-bar">
               <button class="tab-btn is-active" type="button" data-auth-tab="login">Sign In</button>
               <button class="tab-btn" type="button" data-auth-tab="register">Create Account</button>
@@ -157,10 +162,14 @@
 
             <div class="tab-bar">
               <button class="tab-btn is-active" type="button" data-portal-tab="keys">API Keys</button>
+              <button class="tab-btn" type="button" data-portal-tab="deployments">Deployments &amp; Hybrid</button>
+              <button class="tab-btn" type="button" data-portal-tab="licenses">Licences &amp; Downloads</button>
+              <button class="tab-btn" type="button" data-portal-tab="orgs">Organization &amp; Team</button>
+              <button class="tab-btn" type="button" data-portal-tab="telemetry">ArchonCoreX Live</button>
               <button class="tab-btn" type="button" data-portal-tab="billing">Billing &amp; Invoices</button>
               <button class="tab-btn" type="button" data-portal-tab="subscription">Subscription</button>
               <button class="tab-btn" type="button" data-portal-tab="account">Account</button>
-              <button class="tab-btn" type="button" data-portal-tab="security">Security</button>
+              <button class="tab-btn" type="button" data-portal-tab="security">Security &amp; MFA</button>
               <button class="tab-btn" type="button" data-portal-tab="support">Support</button>
             </div>
 
@@ -200,6 +209,77 @@
                   <tbody id="keys-tbody"></tbody>
                 </table>
               </div>
+            </div>
+
+            <!-- Deployments & Hybrid Tab -->
+            <div id="tab-deployments" class="glass-panel" hidden>
+              <h3>Deployments &amp; Hybrid Management</h3>
+              <p class="text-sm mt-1">Local workloads remain strictly isolated (<code>local_only</code>) unless you explicitly enable cloud sync.</p>
+              <form id="form-register-deployment" class="saas-form-grid mt-2 align-end max-w-640">
+                <div class="saas-field"><label for="dep-name">Deployment Name</label><input id="dep-name" type="text" required placeholder="eu-onprem-cluster"></div>
+                <div class="saas-field"><label for="dep-model">Model</label>
+                  <select id="dep-model"><option value="self_hosted">Self-Hosted</option><option value="hosted_saas">Hosted SaaS</option></select>
+                </div>
+                <div class="saas-field"><label for="dep-env">Environment</label><input id="dep-env" type="text" value="production"></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Register</span><span class="btn-badge">+</span></button>
+              </form>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Name</th><th>Model</th><th>Env</th><th>Version</th><th>Data Routing</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody id="deployments-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Licences & Downloads Tab -->
+            <div id="tab-licenses" class="glass-panel" hidden>
+              <h3>Signed Licences &amp; Self-Hosted Docker Packages</h3>
+              <p class="text-sm mt-1">Packages include your Ed25519-signed <code>.lic</code> file and public verification key only (private signing keys never leave DemoniX).</p>
+              <div class="saas-cta-row mt-2">
+                <button class="site-button site-button-accent site-button-sm" id="btn-download-pkg" type="button"><span>Download Latest Docker Package (.zip)</span><span class="btn-badge">↓</span></button>
+              </div>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Licence ID</th><th>Edition</th><th>Model</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead>
+                  <tbody id="licenses-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Organization & Team Tab -->
+            <div id="tab-orgs" class="glass-panel" hidden>
+              <h3>Organization &amp; Team Access (5-Role RBAC)</h3>
+              <p id="org-summary" class="text-sm mt-1"></p>
+              <form id="form-invite-member" class="saas-form-grid mt-2 align-end max-w-640">
+                <div class="saas-field"><label for="inv-email">Teammate Email</label><input id="inv-email" type="email" required placeholder="analyst@company.com"></div>
+                <div class="saas-field"><label for="inv-role">Role</label>
+                  <select id="inv-role">
+                    <option value="Administrator">Administrator</option>
+                    <option value="Developer" selected>Developer</option>
+                    <option value="Security Analyst">Security Analyst</option>
+                    <option value="Viewer">Viewer</option>
+                  </select>
+                </div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Invite</span><span class="btn-badge">+</span></button>
+              </form>
+              <div id="invite-token-box" class="secret-reveal mt-2" hidden></div>
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead>
+                  <tbody id="org-members-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ArchonCoreX Live Security Tab -->
+            <div id="tab-telemetry" class="glass-panel" hidden>
+              <h3>Live ArchonCoreX Security Console</h3>
+              <p class="text-sm mt-1">Connects directly to your configured <code>ARCHON_API_BASE_URL</code> using your <code>arch_adm_</code> key. No fabricated metrics are ever displayed.</p>
+              <form id="form-telemetry" class="saas-form-grid mt-2 align-end max-w-640">
+                <div class="saas-field"><label for="telemetry-key">ArchonCoreX Admin Key (<code>arch_adm_...</code>)</label><input id="telemetry-key" type="password" required placeholder="arch_adm_..."></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Fetch Live Telemetry</span><span class="btn-badge">→</span></button>
+              </form>
+              <div id="telemetry-output" class="console-body mt-2"></div>
             </div>
 
             <!-- Billing & Invoices Tab -->
@@ -308,7 +388,22 @@
 
             <!-- Security Tab -->
             <div id="tab-security" class="glass-panel" hidden>
-              <h3>Active Sessions</h3>
+              <h3>Multi-Factor Authentication (TOTP)</h3>
+              <p id="mfa-status-text" class="text-sm mt-1"></p>
+              <div class="saas-cta-row mt-2">
+                <button class="site-button site-button-outline site-button-sm" id="btn-mfa-setup" type="button">Enroll / Setup TOTP MFA</button>
+              </div>
+              <div id="mfa-setup-box" class="secret-reveal mt-2" hidden></div>
+              <form id="form-mfa-confirm" class="saas-form-grid mt-2 align-end max-w-560" hidden>
+                <div class="saas-field"><label for="mfa-confirm-code">6-Digit Code</label><input id="mfa-confirm-code" type="text" required pattern="[0-9]{6}" placeholder="123456"></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Enable MFA</span><span class="btn-badge">✓</span></button>
+              </form>
+              <form id="form-mfa-verify" class="saas-form-grid mt-2 align-end max-w-560" hidden>
+                <div class="saas-field"><label for="mfa-verify-code">Verify Session (6-digit or Recovery Code)</label><input id="mfa-verify-code" type="text" required placeholder="123456"></div>
+                <button class="site-button site-button-accent site-button-sm" type="submit"><span>Verify MFA</span><span class="btn-badge">✓</span></button>
+              </form>
+
+              <h3 class="mt-3">Active Sessions</h3>
               <div class="table-wrap mt-2">
                 <table class="data-table">
                   <thead><tr><th>Session ID</th><th>IP Address</th><th>Expires</th><th>Created</th></tr></thead>

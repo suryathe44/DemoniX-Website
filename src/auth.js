@@ -80,9 +80,11 @@ function getSessionUser(db, req) {
 
   const tokenHash = sha256(rawToken);
   const row = db.prepare(`
-    SELECT s.id AS session_id, s.expires_at, u.*
+    SELECT s.id AS session_id, s.expires_at, s.mfa_verified, u.*,
+           COALESCE(m.enabled, 0) AS mfa_enabled
     FROM sessions s
     JOIN users u ON u.id = s.user_id
+    LEFT JOIN user_mfa m ON m.user_id = u.id
     WHERE s.token_hash = ?
   `).get(tokenHash);
 
@@ -94,7 +96,7 @@ function getSessionUser(db, req) {
   if (row.status !== "active") {
     return null;
   }
-  return { user: row, sessionId: row.session_id };
+  return { user: row, sessionId: row.session_id, mfaVerified: Boolean(row.mfa_verified), mfaEnabled: Boolean(row.mfa_enabled) };
 }
 
 function registerUser(db, { email, name, company, password }, ipAddress = "") {
@@ -372,8 +374,31 @@ function getCustomerDashboard(db, user) {
     SELECT id, ip_address, user_agent, expires_at, created_at FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10
   `).all(user.id);
 
+  const organizations = db.prepare(`
+    SELECT o.*, m.role AS member_role
+    FROM organizations o
+    JOIN organization_members m ON m.organization_id = o.id
+    WHERE m.user_id = ? AND m.status = 'active'
+  `).all(user.id);
+
+  const orgIds = organizations.map((o) => o.id);
+  const deployments = orgIds.length > 0
+    ? db.prepare(`SELECT * FROM deployments WHERE user_id = ? OR organization_id IN (${orgIds.map(() => "?").join(",")}) ORDER BY created_at DESC`).all(user.id, ...orgIds)
+    : db.prepare("SELECT * FROM deployments WHERE user_id = ? ORDER BY created_at DESC").all(user.id);
+
+  const licenses = db.prepare("SELECT * FROM licenses WHERE user_id = ? ORDER BY created_at DESC").all(user.id);
+  const releases = db.prepare("SELECT * FROM releases WHERE is_published = 1 ORDER BY published_at DESC LIMIT 10").all();
+  const provisioningJobs = db.prepare("SELECT * FROM provisioning_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").all(user.id);
+  const mfaRow = db.prepare("SELECT enabled, verified_at FROM user_mfa WHERE user_id = ?").get(user.id);
+
   return {
     user: sanitizeUser(user),
+    mfa: { enabled: Boolean(mfaRow && mfaRow.enabled), verifiedAt: mfaRow ? mfaRow.verified_at : null },
+    organizations,
+    deployments,
+    licenses,
+    releases,
+    provisioningJobs,
     subscription,
     entitlement,
     usage: {
@@ -423,6 +448,7 @@ function createSupportRequest(db, user, { subject, category, priority, message }
 
 module.exports = {
   sanitizeUser,
+  createSession,
   updateCustomerProfile,
   getSessionUser,
   registerUser,

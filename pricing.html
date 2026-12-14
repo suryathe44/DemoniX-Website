@@ -80,9 +80,18 @@
               <label for="pricing-provider">Payment Provider</label>
               <select id="pricing-provider">
                 <option value="">Auto (Recommended)</option>
+                <option value="direct_upi">Direct UPI (QR + UTR · Zero-KYC)</option>
                 <option value="razorpay">Razorpay (INR)</option>
                 <option value="stripe">Stripe (International)</option>
                 <option value="paypal">PayPal (International)</option>
+              </select>
+            </div>
+            <div class="saas-field">
+              <label for="pricing-delivery">Delivery Model</label>
+              <select id="pricing-delivery">
+                <option value="hosted_saas">DemoniX Hosted SaaS</option>
+                <option value="self_hosted">Self-Hosted Enterprise (Docker + Licence)</option>
+                <option value="hybrid">Hybrid Deployment (Hosted + Self-Hosted)</option>
               </select>
             </div>
             <div class="saas-field">
@@ -92,6 +101,31 @@
           </div>
 
           <div class="pricing-grid" id="pricing-cards"></div>
+
+          <div id="direct-upi-panel" class="glass-panel mt-4" hidden>
+            <h3>Pay Directly via UPI (Zero-KYC)</h3>
+            <p id="upi-summary" class="my-2"></p>
+            <div class="bionic-grid align-start">
+              <div>
+                <img id="upi-qr-img" alt="Scan UPI QR Code to Pay" width="240" height="240">
+                <p id="upi-id-text" class="text-sm mt-1"></p>
+                <div class="saas-cta-row mt-2">
+                  <a class="site-button site-button-outline site-button-sm" id="upi-intent-link" href="#">Open UPI App ↗</a>
+                </div>
+              </div>
+              <form id="form-submit-utr" class="saas-form">
+                <div class="saas-field">
+                  <label for="upi-utr-input">12-Digit UTR / UPI Reference Number</label>
+                  <input id="upi-utr-input" type="text" required minlength="10" maxlength="24" placeholder="e.g. 434512345678">
+                </div>
+                <button class="site-button site-button-accent site-button-sm" type="submit">
+                  <span>Submit UTR for Verification</span>
+                  <span class="btn-badge">✓</span>
+                </button>
+                <p class="text-xs text-subtle">Subscription activates immediately after admin verifies the UTR in the UPI app.</p>
+              </form>
+            </div>
+          </div>
 
           <div id="checkout-sandbox-panel" class="glass-panel mt-4" hidden>
             <h3>Server Order Created (Awaiting Verified Payment)</h3>

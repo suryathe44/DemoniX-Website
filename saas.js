@@ -134,7 +134,9 @@
       const couponCode = couponInput ? couponInput.value.trim() : "";
       const provSelect = document.getElementById("pricing-provider");
       const provider = provSelect && provSelect.value ? provSelect.value : null;
-      const idempotencyKey = `chk_${me.user.id}_${plan.slug}_${billingCycle}_${selectedCurrency}_${provider || "auto"}_${Date.now()}`;
+      const delivSelect = document.getElementById("pricing-delivery");
+      const deliveryModel = delivSelect ? delivSelect.value : "hosted_saas";
+      const idempotencyKey = `chk_${me.user.id}_${plan.slug}_${billingCycle}_${selectedCurrency}_${provider || "auto"}_${deliveryModel}_${Date.now()}`;
       const res = await api("/api/billing/checkout", {
         method: "POST",
         body: JSON.stringify({
@@ -142,6 +144,7 @@
           billingCycle,
           currency: selectedCurrency,
           provider,
+          deliveryModel,
           couponCode,
           idempotencyKey
         })
@@ -149,6 +152,39 @@
       const c = res.checkout;
       if (c.checkoutUrl) {
         window.location.href = c.checkoutUrl;
+        return;
+      }
+      if (c.provider === "direct_upi") {
+        const upiPanel = document.getElementById("direct-upi-panel");
+        const upiSummary = document.getElementById("upi-summary");
+        const upiQr = document.getElementById("upi-qr-img");
+        const upiIdText = document.getElementById("upi-id-text");
+        const upiLink = document.getElementById("upi-intent-link");
+        const utrForm = document.getElementById("form-submit-utr");
+        if (upiPanel && upiSummary && upiQr && upiIdText && upiLink && utrForm) {
+          upiSummary.textContent = `Plan: ${c.planName} (${c.billingCycle}) · Pay ${formatMinor(c.totalMinor, c.currency)} · Order: ${c.orderId}`;
+          upiQr.src = c.qrDataUrl;
+          upiIdText.textContent = `UPI ID: ${c.upiId} (${c.payeeName})`;
+          upiLink.href = c.upiUri;
+          upiPanel.hidden = false;
+          upiPanel.scrollIntoView({ behavior: "smooth" });
+          utrForm.onsubmit = async (ev) => {
+            ev.preventDefault();
+            try {
+              const utrRes = await api("/api/billing/upi/submit-utr", {
+                method: "POST",
+                body: JSON.stringify({
+                  orderId: c.orderId,
+                  utrNumber: document.getElementById("upi-utr-input").value
+                })
+              });
+              showAlert("pricing-alert", `UTR ${utrRes.utrNumber} submitted! Admin will verify and activate your subscription shortly.`, "success");
+              utrForm.reset();
+            } catch (err) {
+              showAlert("pricing-alert", err.message, "error");
+            }
+          };
+        }
         return;
       }
       if (c.provider === "razorpay" && c.providerConfigured && typeof window.Razorpay === "function") {
@@ -362,7 +398,7 @@
       });
     });
 
-    const portalTabs = ["keys", "billing", "subscription", "account", "security", "support"];
+    const portalTabs = ["keys", "deployments", "licenses", "orgs", "telemetry", "billing", "subscription", "account", "security", "support"];
     document.querySelectorAll("[data-portal-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("[data-portal-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
@@ -472,6 +508,89 @@
           }
           tr.appendChild(actionsTd);
           keysBody.appendChild(tr);
+        }
+
+        // Deployments & Hybrid Routing
+        const depBody = document.getElementById("deployments-tbody");
+        if (depBody) {
+          depBody.textContent = "";
+          for (const d of dash.deployments || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: d.name }));
+            tr.appendChild(el("td", { text: d.delivery_model }));
+            tr.appendChild(el("td", { text: d.environment }));
+            tr.appendChild(el("td", { text: d.version }));
+            tr.appendChild(el("td", { text: d.data_routing_mode }));
+            tr.appendChild(el("td", {}, [statusPill(d.status)]));
+            const nextRoute = d.data_routing_mode === "local_only" ? "explicit_sync" : "local_only";
+            const rBtn = el("button", {
+              type: "button",
+              class: "site-button site-button-outline site-button-sm",
+              text: d.data_routing_mode === "local_only" ? "Allow Sync" : "Lock Local"
+            });
+            rBtn.addEventListener("click", async () => {
+              try {
+                await api(`/api/deployments/${d.id}/routing`, {
+                  method: "PUT",
+                  body: JSON.stringify({ dataRoutingMode: nextRoute, allowCloudRouting: nextRoute === "explicit_sync" })
+                });
+                loadDashboard();
+              } catch (err) {
+                showAlert("portal-alert", err.message, "error");
+              }
+            });
+            tr.appendChild(el("td", {}, [rBtn]));
+            depBody.appendChild(tr);
+          }
+        }
+
+        // Signed Licences
+        const licBody = document.getElementById("licenses-tbody");
+        if (licBody) {
+          licBody.textContent = "";
+          for (const l of dash.licenses || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: l.license_key_id }));
+            tr.appendChild(el("td", { text: l.product_edition }));
+            tr.appendChild(el("td", { text: l.delivery_model }));
+            tr.appendChild(el("td", {}, [statusPill(l.status)]));
+            tr.appendChild(el("td", { text: l.expires_at.slice(0, 10) }));
+            tr.appendChild(el("td", {}, [el("a", { class: "site-button site-button-outline site-button-sm", href: `/api/licenses/${l.id}/download`, text: "Download .lic" })]));
+            licBody.appendChild(tr);
+          }
+        }
+
+        // Organization & Team
+        const primaryOrg = (dash.organizations || [])[0] || null;
+        const orgSum = document.getElementById("org-summary");
+        const orgMemBody = document.getElementById("org-members-tbody");
+        if (orgSum && orgMemBody) {
+          if (primaryOrg) {
+            orgSum.textContent = `Organization: ${primaryOrg.name} (${primaryOrg.id}) · Your role: ${primaryOrg.member_role}`;
+            try {
+              const orgDet = await api(`/api/orgs/${primaryOrg.id}`);
+              orgMemBody.textContent = "";
+              for (const m of orgDet.members || []) {
+                const tr = el("tr");
+                tr.appendChild(el("td", { text: m.name }));
+                tr.appendChild(el("td", { text: m.email }));
+                tr.appendChild(el("td", { text: m.role }));
+                tr.appendChild(el("td", {}, [statusPill(m.status)]));
+                orgMemBody.appendChild(tr);
+              }
+            } catch {}
+          } else {
+            orgSum.textContent = "No organization yet. Purchase a plan or create one to invite team members.";
+            orgMemBody.textContent = "";
+          }
+        }
+
+        // MFA Status
+        const mfaText = document.getElementById("mfa-status-text");
+        if (mfaText && dash.mfa) {
+          mfaText.textContent = dash.mfa.enabled ? "TOTP MFA is ENABLED on your account." : "TOTP MFA is currently disabled.";
+          const verifyForm = document.getElementById("form-mfa-verify");
+          if (verifyForm) verifyForm.hidden = !dash.mfa.enabled;
         }
 
         // Invoices with PDF download
@@ -735,8 +854,53 @@
 
     logoutBtn.addEventListener("click", async () => {
       await api("/api/auth/logout", { method: "POST", body: "{}" });
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        window.google.accounts.id.disableAutoSelect();
+      }
       loadDashboard();
     });
+
+    // Initialize Official Google Identity Services (Continue with Google)
+    (async function initGoogleSignIn() {
+      try {
+        const cfg = await api("/api/auth/google/config");
+        if (!cfg.enabled || !cfg.clientId) return;
+        const section = document.getElementById("google-signin-section");
+        const btnTarget = document.getElementById("google-signin-button");
+        if (!section || !btnTarget) return;
+
+        function mountGsi() {
+          if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+            setTimeout(mountGsi, 250);
+            return;
+          }
+          window.google.accounts.id.initialize({
+            client_id: cfg.clientId,
+            callback: async (response) => {
+              try {
+                const res = await api("/api/auth/google", {
+                  method: "POST",
+                  body: JSON.stringify({ credential: response.credential })
+                });
+                showAlert("portal-alert", res.linked ? "Google account linked and signed in." : "Signed in with Google.", "success");
+                loadDashboard();
+              } catch (err) {
+                showAlert("portal-alert", err.message, "error");
+              }
+            }
+          });
+          window.google.accounts.id.renderButton(btnTarget, {
+            theme: "filled_black",
+            size: "large",
+            text: "continue_with",
+            shape: "pill",
+            width: 320
+          });
+          section.hidden = false;
+        }
+        mountGsi();
+      } catch {}
+    })();
 
     // Server-side PayPal capture verification when returning from PayPal hosted approval
     const params = new URLSearchParams(window.location.search);
@@ -751,6 +915,138 @@
         showAlert("portal-alert", err.message, "error");
       }
       window.history.replaceState({}, "", "/portal");
+    }
+
+    const regDepForm = document.getElementById("form-register-deployment");
+    if (regDepForm) {
+      regDepForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const dash = await api("/api/portal/dashboard");
+          const org = (dash.organizations || [])[0];
+          if (!org) throw new Error("No active organization found.");
+          await api("/api/deployments", {
+            method: "POST",
+            body: JSON.stringify({
+              organizationId: org.id,
+              name: document.getElementById("dep-name").value,
+              deliveryModel: document.getElementById("dep-model").value,
+              environment: document.getElementById("dep-env").value
+            })
+          });
+          regDepForm.reset();
+          showAlert("portal-alert", "Deployment registered with local_only isolation.", "success");
+          loadDashboard();
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
+    }
+
+    const dlPkgBtn = document.getElementById("btn-download-pkg");
+    if (dlPkgBtn) {
+      dlPkgBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/downloads/request-token", { method: "POST", body: "{}" });
+          window.location.href = res.downloadUrl;
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
+    }
+
+    const invForm = document.getElementById("form-invite-member");
+    if (invForm) {
+      invForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const dash = await api("/api/portal/dashboard");
+          const org = (dash.organizations || [])[0];
+          if (!org) throw new Error("No organization found.");
+          const res = await api(`/api/orgs/${org.id}/invite`, {
+            method: "POST",
+            body: JSON.stringify({
+              email: document.getElementById("inv-email").value,
+              role: document.getElementById("inv-role").value
+            })
+          });
+          const tokBox = document.getElementById("invite-token-box");
+          if (tokBox && res.inviteToken) {
+            tokBox.textContent = `Invitation token (share securely with teammate): ${res.inviteToken}`;
+            tokBox.hidden = false;
+          }
+          invForm.reset();
+          loadDashboard();
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
+    }
+
+    const telForm = document.getElementById("form-telemetry");
+    if (telForm) {
+      telForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const out = document.getElementById("telemetry-output");
+        try {
+          const res = await api("/api/archon/telemetry", {
+            headers: { "X-Archon-Key": document.getElementById("telemetry-key").value }
+          });
+          out.textContent = JSON.stringify(res, null, 2);
+        } catch (err) {
+          out.textContent = `Telemetry unavailable: ${err.message}`;
+        }
+      });
+    }
+
+    const mfaSetupBtn = document.getElementById("btn-mfa-setup");
+    if (mfaSetupBtn) {
+      mfaSetupBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/auth/mfa/setup", { method: "POST", body: "{}" });
+          const box = document.getElementById("mfa-setup-box");
+          box.textContent = `TOTP Secret: ${res.secret} | Recovery Codes: ${res.recoveryCodes.join(", ")}`;
+          box.hidden = false;
+          document.getElementById("form-mfa-confirm").hidden = false;
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
+    }
+
+    const mfaConfirmForm = document.getElementById("form-mfa-confirm");
+    if (mfaConfirmForm) {
+      mfaConfirmForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/mfa/confirm", {
+            method: "POST",
+            body: JSON.stringify({ code: document.getElementById("mfa-confirm-code").value })
+          });
+          mfaConfirmForm.hidden = true;
+          showAlert("portal-alert", "TOTP MFA enabled on your account.", "success");
+          loadDashboard();
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
+    }
+
+    const mfaVerifyForm = document.getElementById("form-mfa-verify");
+    if (mfaVerifyForm) {
+      mfaVerifyForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/mfa/verify", {
+            method: "POST",
+            body: JSON.stringify({ code: document.getElementById("mfa-verify-code").value })
+          });
+          mfaVerifyForm.reset();
+          showAlert("portal-alert", "MFA verified for this session.", "success");
+        } catch (err) {
+          showAlert("portal-alert", err.message, "error");
+        }
+      });
     }
 
     loadDashboard();
@@ -933,6 +1229,38 @@
           custBody.appendChild(tr);
         }
 
+        // Pending Direct UPI Orders
+        const upiBody = document.getElementById("admin-upi-tbody");
+        if (upiBody) {
+          upiBody.textContent = "";
+          for (const uo of data.pendingUpiOrders || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: uo.id }));
+            tr.appendChild(el("td", { text: uo.user_email }));
+            tr.appendChild(el("td", { text: uo.plan_name }));
+            tr.appendChild(el("td", { text: formatMinor(uo.total_minor, uo.currency) }));
+            tr.appendChild(el("td", { text: uo.utr_number || "Awaiting UTR" }));
+            tr.appendChild(el("td", {}, [statusPill(uo.status)]));
+            const tdAct = el("td");
+            const appBtn = el("button", { type: "button", class: "site-button site-button-accent site-button-sm", text: "Approve" });
+            appBtn.addEventListener("click", async () => {
+              await api(`/api/admin/upi/${uo.id}/verify`, { method: "POST", body: JSON.stringify({ action: "approve" }) });
+              showAlert("admin-alert", `Approved Direct UPI order ${uo.id}.`, "success");
+              loadAdmin();
+            });
+            const rejBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Reject" });
+            rejBtn.addEventListener("click", async () => {
+              await api(`/api/admin/upi/${uo.id}/verify`, { method: "POST", body: JSON.stringify({ action: "reject" }) });
+              showAlert("admin-alert", `Rejected Direct UPI order ${uo.id}.`, "info");
+              loadAdmin();
+            });
+            tdAct.appendChild(appBtn);
+            tdAct.appendChild(rejBtn);
+            tr.appendChild(tdAct);
+            upiBody.appendChild(tr);
+          }
+        }
+
         // Subscriptions
         const subsBody = document.getElementById("admin-subs-tbody");
         subsBody.textContent = "";
@@ -1070,10 +1398,142 @@
           tr.appendChild(el("td", { text: a.ip_address || "—" }));
           audBody.appendChild(tr);
         }
+
+        // Provisioning Jobs
+        const provBody = document.getElementById("admin-prov-tbody");
+        if (provBody) {
+          provBody.textContent = "";
+          for (const j of data.provisioningJobs || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: j.id }));
+            tr.appendChild(el("td", { text: j.order_id }));
+            tr.appendChild(el("td", { text: j.delivery_model }));
+            tr.appendChild(el("td", {}, [statusPill(j.status === "completed" ? "active" : j.status === "failed" ? "failed" : "open")]));
+            tr.appendChild(el("td", { text: String(j.attempts) }));
+            tr.appendChild(el("td", { text: j.last_error || "—" }));
+            const tdAct = el("td");
+            if (j.status === "failed") {
+              const rBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Retry" });
+              rBtn.addEventListener("click", async () => {
+                await api(`/api/admin/provisioning/${j.order_id}/retry`, { method: "POST", body: "{}" });
+                loadAdmin();
+              });
+              tdAct.appendChild(rBtn);
+            }
+            tr.appendChild(tdAct);
+            provBody.appendChild(tr);
+          }
+        }
+
+        // Admin Licences
+        const admLicBody = document.getElementById("admin-licenses-tbody");
+        if (admLicBody) {
+          admLicBody.textContent = "";
+          for (const l of data.licenses || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: l.license_key_id }));
+            tr.appendChild(el("td", { text: l.product_edition }));
+            tr.appendChild(el("td", { text: l.delivery_model }));
+            tr.appendChild(el("td", {}, [statusPill(l.status)]));
+            tr.appendChild(el("td", { text: l.expires_at.slice(0, 10) }));
+            const tdAct = el("td");
+            if (l.status !== "revoked") {
+              const revBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Revoke" });
+              revBtn.addEventListener("click", async () => {
+                await api(`/api/admin/licenses/${l.id}/revoke`, { method: "POST", body: JSON.stringify({ reason: "Revoked by admin" }) });
+                loadAdmin();
+              });
+              tdAct.appendChild(revBtn);
+            }
+            tr.appendChild(tdAct);
+            admLicBody.appendChild(tr);
+          }
+        }
+
+        // Admin Email Deliveries
+        const emlBody = document.getElementById("admin-emails-tbody");
+        if (emlBody) {
+          emlBody.textContent = "";
+          for (const em of data.emailDeliveries || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: em.to_email }));
+            tr.appendChild(el("td", { text: em.template_key }));
+            tr.appendChild(el("td", { text: em.subject }));
+            tr.appendChild(el("td", {}, [statusPill(em.status === "failed" ? "failed" : "active")]));
+            tr.appendChild(el("td", { text: em.created_at.slice(0, 19).replace("T", " ") }));
+            emlBody.appendChild(tr);
+          }
+        }
       } catch (err) {
         content.hidden = true;
-        showAlert("admin-alert", err.status === 401 || err.status === 403 ? "Admin authentication required. Sign in as an admin on /portal." : err.message, "error");
+        if (err.message && err.message.includes("MFA")) {
+          const mfaPanel = document.getElementById("admin-mfa-panel");
+          if (mfaPanel) mfaPanel.hidden = false;
+        }
+        showAlert("admin-alert", err.status === 401 || err.status === 403 ? err.message : err.message, "error");
       }
+    }
+
+    const admMfaForm = document.getElementById("form-admin-mfa");
+    if (admMfaForm) {
+      admMfaForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/mfa/verify", {
+            method: "POST",
+            body: JSON.stringify({ code: document.getElementById("admin-mfa-code").value })
+          });
+          admMfaForm.closest(".glass-panel").hidden = true;
+          loadAdmin();
+        } catch (err) {
+          showAlert("admin-alert", err.message, "error");
+        }
+      });
+    }
+
+    const admLicForm = document.getElementById("form-admin-license");
+    if (admLicForm) {
+      admLicForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/admin/licenses/issue", {
+            method: "POST",
+            body: JSON.stringify({
+              email: document.getElementById("lic-email").value,
+              planSlug: document.getElementById("lic-plan").value,
+              deliveryModel: document.getElementById("lic-model").value
+            })
+          });
+          admLicForm.reset();
+          showAlert("admin-alert", "Signed licence issued.", "success");
+          loadAdmin();
+        } catch (err) {
+          showAlert("admin-alert", err.message, "error");
+        }
+      });
+    }
+
+    const admRelForm = document.getElementById("form-admin-release");
+    if (admRelForm) {
+      admRelForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/admin/releases", {
+            method: "POST",
+            body: JSON.stringify({
+              version: document.getElementById("rel-version").value,
+              channel: document.getElementById("rel-channel").value,
+              docker_image: document.getElementById("rel-image").value,
+              release_notes: document.getElementById("rel-notes").value
+            })
+          });
+          admRelForm.reset();
+          showAlert("admin-alert", "Release published.", "success");
+          loadAdmin();
+        } catch (err) {
+          showAlert("admin-alert", err.message, "error");
+        }
+      });
     }
 
     const cpnForm = document.getElementById("form-admin-coupon");

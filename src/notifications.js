@@ -42,6 +42,14 @@ const TEMPLATES = {
   subscription_expired: (ctx) => ({
     subject: `ArchonCoreX subscription expired`,
     body: `Your ${ctx.planName} subscription has expired. Renew in the DemoniX Customer Portal to restore API access.`
+  }),
+  welcome_provisioned: (ctx) => ({
+    subject: `Welcome to ArchonCoreX — ${ctx.organizationName} (${ctx.deliveryModel}) is ready`,
+    body: `Your ${ctx.planName} workspace for ${ctx.organizationName} (${ctx.deliveryModel}) has been provisioned. Visit your DemoniX Customer Portal to manage deployments and API keys.`
+  }),
+  license_available: (ctx) => ({
+    subject: `Your ArchonCoreX Enterprise Licence (${ctx.licenseKeyId}) is ready`,
+    body: `Your signed licence (${ctx.licenseKeyId}) for ${ctx.deliveryModel} deployment is available for authenticated download in your DemoniX Customer Portal: ${ctx.dashboardUrl}`
   })
 };
 

@@ -45,6 +45,15 @@ function selectPaymentProvider(db, { currency = "INR", country = "IN", requested
       }
       return { provider: "paypal", currency: curRow };
     }
+    if (reqId === "direct_upi") {
+      if (curCode !== "INR" || !process.env.DIRECT_UPI_ID) {
+        return {
+          error: "Direct UPI is only available for INR when DIRECT_UPI_ID is configured.",
+          status: 400
+        };
+      }
+      return { provider: "direct_upi", currency: curRow };
+    }
     return { error: "Unsupported payment provider.", status: 400 };
   }
 

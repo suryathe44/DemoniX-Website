@@ -67,9 +67,9 @@ const DEFAULT_PLANS = [
     slug: "business",
     name: "Business",
     tagline: "For scaling organizations requiring high-volume enforcement and extended retention.",
-    price_monthly_inr: 35000,
-    price_annual_inr: 350000,
-    price_range_label: "₹25,000–₹50,000/month (proposed)",
+    price_monthly_inr: 25000,
+    price_annual_inr: 250000,
+    price_range_label: "₹25,000/month (proposed)",
     is_custom_pricing: 0,
     is_active: 1,
     api_limit_monthly: 2500000,
@@ -305,6 +305,8 @@ function seedDefaults(db) {
     insProv.run("stripe", "Stripe", stripeVerified, "test", stripeVerified, JSON.stringify(["USD", "EUR", "GBP", "INR"]), ts);
     const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
     insProv.run("paypal", "PayPal", paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+    const upiEnabled = process.env.DIRECT_UPI_ID ? 1 : 0;
+    insProv.run("direct_upi", "Direct UPI (QR + UTR)", upiEnabled, "live", upiEnabled, JSON.stringify(["INR"]), ts);
   } else {
     const hasPaypal = db.prepare("SELECT id FROM payment_providers WHERE id = 'paypal'").get();
     if (!hasPaypal) {
@@ -313,6 +315,14 @@ function seedDefaults(db) {
         INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
         VALUES ('paypal', 'PayPal', ?, ?, ?, ?, ?)
       `).run(paypalVerified, process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "test", paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+    }
+    const hasUpi = db.prepare("SELECT id FROM payment_providers WHERE id = 'direct_upi'").get();
+    if (!hasUpi) {
+      const upiEnabled = process.env.DIRECT_UPI_ID ? 1 : 0;
+      db.prepare(`
+        INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
+        VALUES ('direct_upi', 'Direct UPI (QR + UTR)', ?, 'live', ?, ?, ?)
+      `).run(upiEnabled, upiEnabled, JSON.stringify(["INR"]), ts);
     }
   }
 
@@ -383,6 +393,40 @@ function seedDefaults(db) {
         is_active, campaign_status, first_period_only, requires_verified_user, created_at
       ) VALUES (?, 'DEMONIX75', 'percent', 75, 'INR', 15, 1, 'active', 1, 1, ?)
     `).run("cpn_demonix75", ts);
+  }
+
+  // Align Business plan base price (₹25,000/mo) and allowed_delivery_models_json
+  const deliveryMap = {
+    developer: ["hosted_saas"],
+    "startup-team": ["hosted_saas", "self_hosted"],
+    business: ["hosted_saas", "self_hosted", "hybrid"],
+    "business-plus": ["hosted_saas", "self_hosted", "hybrid"],
+    enterprise: ["hosted_saas", "self_hosted", "hybrid"]
+  };
+  for (const [slug, models] of Object.entries(deliveryMap)) {
+    db.prepare("UPDATE plans SET allowed_delivery_models_json = ? WHERE slug = ?").run(JSON.stringify(models), slug);
+  }
+  const biz = db.prepare("SELECT price_monthly_inr, price_range_label FROM plans WHERE slug = 'business'").get();
+  if (biz && biz.price_monthly_inr === 35000 && biz.price_range_label.includes("₹25,000–₹50,000")) {
+    db.prepare("UPDATE plans SET price_monthly_inr = 25000, price_annual_inr = 250000, price_range_label = '₹25,000/month (proposed)' WHERE slug = 'business'").run();
+  }
+
+  // Seed initial ArchonCoreX self-hosted release if releases table exists and is empty
+  try {
+    if (db.prepare("SELECT COUNT(*) AS count FROM releases").get().count === 0) {
+      db.prepare(`
+        INSERT INTO releases (id, version, channel, release_notes, migration_notes, docker_image, is_published, published_at, created_at)
+        VALUES (?, 'v2.1.1', 'stable', ?, ?, 'ghcr.io/suryathe44/archoncorex:v2.1.1', 1, ?, ?)
+      `).run(
+        "rel_v211",
+        "ArchonCoreX V2.1.1 with Policy Simulator, SHA-256 hash-chained audit logs, Bionic Qwen3-4B local AI adapter, and Ed25519 offline/online licence verification.",
+        "Run docker compose pull && docker compose up -d; SQLite migrations apply automatically on startup.",
+        ts,
+        ts
+      );
+    }
+  } catch {
+    // releases table added by 007 migration
   }
 }
 

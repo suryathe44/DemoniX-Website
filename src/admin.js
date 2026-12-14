@@ -89,6 +89,21 @@ function getAdminOverview(db) {
   const webhookEvents = db.prepare(`
     SELECT * FROM webhook_events ORDER BY received_at DESC LIMIT 100
   `).all();
+  const pendingUpiOrders = db.prepare(`
+    SELECT o.*, u.email AS user_email, p.name AS plan_name
+    FROM orders o
+    JOIN users u ON u.id = o.user_id
+    JOIN plans p ON p.id = o.plan_id
+    WHERE o.provider = 'direct_upi' AND o.status IN ('pending', 'pending_verification')
+    ORDER BY o.created_at DESC
+    LIMIT 100
+  `).all();
+  const organizations = db.prepare("SELECT * FROM organizations ORDER BY created_at DESC LIMIT 100").all();
+  const deployments = db.prepare("SELECT * FROM deployments ORDER BY created_at DESC LIMIT 100").all();
+  const licenses = db.prepare("SELECT id, license_key_id, user_id, organization_id, delivery_model, product_edition, status, issued_at, expires_at, revocation_reason FROM licenses ORDER BY created_at DESC LIMIT 100").all();
+  const releases = db.prepare("SELECT * FROM releases ORDER BY published_at DESC LIMIT 50").all();
+  const provisioningJobs = db.prepare("SELECT * FROM provisioning_jobs ORDER BY created_at DESC LIMIT 100").all();
+  const emailDeliveries = db.prepare("SELECT * FROM email_notifications ORDER BY created_at DESC LIMIT 100").all();
 
   const activeSubs = subscriptions.filter((s) => s.status === "active");
   const cancelledSubs = subscriptions.filter((s) => s.status === "cancelled" || s.status === "expired");
@@ -128,6 +143,13 @@ function getAdminOverview(db) {
     transactions,
     refunds,
     webhookEvents,
+    pendingUpiOrders,
+    organizations,
+    deployments,
+    licenses,
+    releases,
+    provisioningJobs,
+    emailDeliveries,
     invoices,
     apiUsage,
     supportRequests,
@@ -229,6 +251,38 @@ function setCouponCampaignStatus(db, adminUser, couponId, status, ipAddress = ""
   });
 
   return { status: 200, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(coupon.id) };
+}
+
+function createRelease(db, adminUser, body, ipAddress = "") {
+  const version = cleanString(body.version, 32);
+  const channel = ["stable", "lts", "security"].includes(body.channel) ? body.channel : "stable";
+  const releaseNotes = cleanString(body.release_notes, 2000);
+  const migrationNotes = cleanString(body.migration_notes, 1000);
+  const dockerImage = cleanString(body.docker_image, 200) || `ghcr.io/suryathe44/archoncorex:${version}`;
+
+  if (!version || releaseNotes.length < 5) {
+    return { error: "Version and release notes are required.", status: 400 };
+  }
+  const existing = db.prepare("SELECT id FROM releases WHERE version = ?").get(version);
+  if (existing) return { error: "Release version already exists.", status: 409 };
+
+  const id = generateId("rel");
+  const ts = nowIso();
+  db.prepare(`
+    INSERT INTO releases (id, version, channel, release_notes, migration_notes, docker_image, is_published, published_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(id, version, channel, releaseNotes, migrationNotes, dockerImage, ts, ts);
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.release_published",
+    targetType: "release",
+    targetId: id,
+    metadata: { version, channel, dockerImage },
+    ipAddress
+  });
+  return { status: 201, release: db.prepare("SELECT * FROM releases WHERE id = ?").get(id) };
 }
 
 function updatePlan(db, adminUser, planId, body, ipAddress = "") {
@@ -413,5 +467,6 @@ module.exports = {
   togglePaymentProvider,
   toggleCurrency,
   createCoupon,
-  setCouponCampaignStatus
+  setCouponCampaignStatus,
+  createRelease
 };

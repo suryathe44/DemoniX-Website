@@ -44,6 +44,7 @@ const {
 const { createApiKey, revokeApiKey, rotateApiKey, verifyApiKeyAndCheckQuota } = require("./src/keys");
 const {
   activateSubscriptionFromVerifiedPayment,
+  adminVerifyDirectUpi,
   calculatePlanPrice,
   cancelSubscription,
   capturePayPalOrder,
@@ -52,12 +53,14 @@ const {
   defaultAdapters,
   processWebhookEvent,
   processAdminRefund,
-  requestRefund
+  requestRefund,
+  submitDirectUpiUtr
 } = require("./src/billing");
 const {
   createChangelogEntry,
   createCoupon,
   createEnterpriseLead,
+  createRelease,
   getAdminOverview,
   setCouponCampaignStatus,
   setUserStatus,
@@ -67,6 +70,21 @@ const {
   updateSupportRequestStatus
 } = require("./src/admin");
 const { renderInvoicePdf } = require("./src/invoices");
+const { confirmMfaEnrollment, disableMfa, setupMfaEnrollment, verifyMfaChallenge } = require("./src/mfa");
+const {
+  acceptTeamInvitation,
+  createOrganization,
+  getOrganizationDetails,
+  getUserOrganizations,
+  inviteTeamMember,
+  updateMemberRole
+} = require("./src/orgs");
+const { registerHybridDeployment, recordDeploymentHeartbeat, updateDeploymentRouting } = require("./src/deployments");
+const { issueSignedLicense, revokeLicense, verifySignedLicense } = require("./src/licensing");
+const { buildSelfHostedDeploymentBundle, createShortLivedDownloadToken } = require("./src/packages");
+const { runPurchaseToDeliveryProvisioning } = require("./src/provisioning");
+const { authenticateWithGoogle, getGoogleClientId } = require("./src/googleAuth");
+const { sha256 } = require("./src/security");
 
 const port = process.env.PORT || 5175;
 
@@ -110,6 +128,7 @@ const securityHeaders = Object.freeze({
 function createApp(options = {}) {
   const db = createDatabase(options.dbPath);
   const adapters = options.adapters || defaultAdapters;
+  const verifyGoogleToken = options.verifyGoogleToken || undefined;
   const authLimiter = new SlidingWindowRateLimiter(60_000, options.authLimit || 80);
   const apiLimiter = new SlidingWindowRateLimiter(60_000, 120);
 
@@ -127,6 +146,10 @@ function createApp(options = {}) {
     if (!session) return null;
     if (session.user.role !== "admin") {
       sendJson(res, 403, { error: "Admin access required." });
+      return null;
+    }
+    if (session.mfaEnabled && !session.mfaVerified) {
+      sendJson(res, 403, { error: "Admin MFA verification required.", mfaRequired: true });
       return null;
     }
     return session;
@@ -158,6 +181,22 @@ function createApp(options = {}) {
           "object-src 'none'",
           "base-uri 'self'",
           "frame-src https://api.razorpay.com https://checkout.razorpay.com",
+          "frame-ancestors 'none'",
+          "form-action 'self'"
+        ].join("; ")
+      );
+    } else if (pathname === "/portal") {
+      response.setHeader(
+        "Content-Security-Policy",
+        [
+          "default-src 'self'",
+          "script-src 'self' https://accounts.google.com",
+          "style-src 'self' https://accounts.google.com 'unsafe-inline'",
+          "img-src 'self' data: https://*.googleusercontent.com https://accounts.google.com",
+          "connect-src 'self' https://accounts.google.com",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "frame-src https://accounts.google.com",
           "frame-ancestors 'none'",
           "form-action 'self'"
         ].join("; ")
@@ -268,6 +307,33 @@ function createApp(options = {}) {
             return;
           }
           sendJson(response, 200, { user: result.user }, { "Set-Cookie": buildSessionCookie(result.session.rawToken) });
+          return;
+        }
+
+        if (pathname === "/api/auth/google/config" && request.method === "GET") {
+          const clientId = getGoogleClientId();
+          sendJson(response, 200, { enabled: Boolean(clientId), clientId: clientId || null });
+          return;
+        }
+
+        if (pathname === "/api/auth/google" && request.method === "POST") {
+          const { data } = await readJsonBody(request);
+          const result = await authenticateWithGoogle(
+            db,
+            { credential: data.credential, verifier: verifyGoogleToken },
+            ip,
+            request.headers["user-agent"] || ""
+          );
+          if (result.error) {
+            sendJson(response, result.status, { error: result.error });
+            return;
+          }
+          sendJson(
+            response,
+            200,
+            { user: result.user, linked: result.linked },
+            { "Set-Cookie": buildSessionCookie(result.session.rawToken) }
+          );
           return;
         }
 
@@ -479,6 +545,15 @@ function createApp(options = {}) {
           return;
         }
 
+        if (pathname === "/api/billing/upi/submit-utr" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = submitDirectUpiUtr(db, session.user, data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
         // Official Raw-Body Signed Webhooks
         if (pathname === "/api/webhooks/razorpay" && request.method === "POST") {
           const rawBody = await readRawBody(request);
@@ -498,6 +573,265 @@ function createApp(options = {}) {
           const rawBody = await readRawBody(request);
           const result = await processWebhookEvent(db, "paypal", rawBody, request.headers, adapters);
           sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        // MFA routes
+        if (pathname === "/api/auth/mfa/setup" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          sendJson(response, 200, setupMfaEnrollment(db, session.user));
+          return;
+        }
+
+        if (pathname === "/api/auth/mfa/confirm" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = confirmMfaEnrollment(db, session.user, session.sessionId, data.code, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/auth/mfa/verify" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = verifyMfaChallenge(db, session.user, session.sessionId, data.code, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/auth/mfa/disable" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = disableMfa(db, session.user, data.code, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        // Organizations & 5-Role RBAC
+        if (pathname === "/api/orgs" && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          sendJson(response, 200, { organizations: getUserOrganizations(db, session.user.id) });
+          return;
+        }
+
+        if (pathname === "/api/orgs" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = createOrganization(db, session.user, data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/orgs/accept-invite" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = acceptTeamInvitation(db, session.user, data.token, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        const orgDetailMatch = pathname.match(/^\/api\/orgs\/([^/]+)$/);
+        if (orgDetailMatch && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const result = getOrganizationDetails(db, session.user, orgDetailMatch[1]);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        const orgInviteMatch = pathname.match(/^\/api\/orgs\/([^/]+)\/invite$/);
+        if (orgInviteMatch && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = inviteTeamMember(db, session.user, orgInviteMatch[1], data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        const orgMemberMatch = pathname.match(/^\/api\/orgs\/([^/]+)\/members\/([^/]+)$/);
+        if (orgMemberMatch && request.method === "PUT") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = updateMemberRole(db, session.user, orgMemberMatch[1], orgMemberMatch[2], data.role, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        // Deployments & Hybrid Registry
+        if (pathname === "/api/deployments" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = registerHybridDeployment(db, session.user, data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        const depRoutingMatch = pathname.match(/^\/api\/deployments\/([^/]+)\/routing$/);
+        if (depRoutingMatch && request.method === "PUT") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = updateDeploymentRouting(db, session.user, depRoutingMatch[1], data, ip);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        const depHbMatch = pathname.match(/^\/api\/deployments\/([^/]+)\/heartbeat$/);
+        if (depHbMatch && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const dep = db.prepare("SELECT user_id FROM deployments WHERE id = ?").get(depHbMatch[1]);
+          if (!dep || (session.user.role !== "admin" && dep.user_id !== session.user.id)) {
+            sendJson(response, 404, { error: "Deployment not found." });
+            return;
+          }
+          const { data } = await readJsonBody(request);
+          const result = recordDeploymentHeartbeat(db, depHbMatch[1], data);
+          sendJson(response, result.status, result);
+          return;
+        }
+
+        // Licensing & Self-Hosted Package Downloads
+        if (pathname === "/api/licenses/verify" && request.method === "POST") {
+          const { data } = await readJsonBody(request);
+          const result = verifySignedLicense(
+            { payloadJson: typeof data.payload === "string" ? data.payload : JSON.stringify(data.payload || {}), signatureB64: data.signature_b64 },
+            null,
+            db
+          );
+          sendJson(response, result.valid ? 200 : 403, result);
+          return;
+        }
+
+        const licDownloadMatch = pathname.match(/^\/api\/licenses\/([^/]+)\/download$/);
+        if (licDownloadMatch && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const lic = db.prepare("SELECT * FROM licenses WHERE id = ? OR license_key_id = ?").get(licDownloadMatch[1], licDownloadMatch[1]);
+          if (!lic || (session.user.role !== "admin" && lic.user_id !== session.user.id)) {
+            sendJson(response, 404, { error: "Licence not found." });
+            return;
+          }
+          const body = Buffer.from(JSON.stringify({
+            payload: JSON.parse(lic.payload_json),
+            signature_b64: lic.signature_b64,
+            algorithm: "Ed25519"
+          }, null, 2), "utf8");
+          response.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${lic.license_key_id}.lic"`,
+            "Content-Length": body.length
+          });
+          response.end(body);
+          return;
+        }
+
+        if (pathname === "/api/downloads/request-token" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const lic = db.prepare("SELECT * FROM licenses WHERE user_id = ? AND status IN ('active', 'grace_period') ORDER BY created_at DESC LIMIT 1")
+            .get(session.user.id);
+          if (!lic) {
+            sendJson(response, 403, { error: "An active self-hosted or hybrid licence is required to download deployment packages." });
+            return;
+          }
+          const rel = data.releaseId
+            ? db.prepare("SELECT * FROM releases WHERE id = ? AND is_published = 1").get(String(data.releaseId))
+            : db.prepare("SELECT * FROM releases WHERE is_published = 1 ORDER BY published_at DESC LIMIT 1").get();
+          if (!rel) {
+            sendJson(response, 404, { error: "Published release not found." });
+            return;
+          }
+          const tok = createShortLivedDownloadToken(db, {
+            userId: session.user.id,
+            organizationId: lic.organization_id,
+            releaseId: rel.id,
+            licenseId: lic.id
+          });
+          sendJson(response, 201, {
+            downloadUrl: `/api/downloads/package/${tok.token}`,
+            expiresAt: tok.expiresAt,
+            version: rel.version
+          });
+          return;
+        }
+
+        const pkgDlMatch = pathname.match(/^\/api\/downloads\/package\/([^/]+)$/);
+        if (pkgDlMatch && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const row = db.prepare("SELECT * FROM download_tokens WHERE token_hash = ?").get(sha256(pkgDlMatch[1]));
+          if (!row || (session.user.role !== "admin" && row.user_id !== session.user.id)) {
+            sendJson(response, 403, { error: "Unauthorized or invalid download link." });
+            return;
+          }
+          if (new Date(row.expires_at).getTime() <= Date.now()) {
+            sendJson(response, 410, { error: "Download link has expired. Request a new link from your portal." });
+            return;
+          }
+          const rel = db.prepare("SELECT * FROM releases WHERE id = ?").get(row.release_id);
+          const lic = db.prepare("SELECT * FROM licenses WHERE id = ?").get(row.license_id);
+          if (!rel || !lic || lic.status === "revoked") {
+            sendJson(response, 403, { error: "Licence is no longer active." });
+            return;
+          }
+          db.prepare("UPDATE download_tokens SET used_count = used_count + 1 WHERE id = ?").run(row.id);
+          const zipBuf = buildSelfHostedDeploymentBundle({ release: rel, license: lic });
+          response.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="archoncorex-${rel.version}-${lic.license_key_id}.zip"`,
+            "Content-Length": zipBuf.length
+          });
+          response.end(zipBuf);
+          return;
+        }
+
+        // Live ArchonCoreX Security Telemetry Proxy (never fabricates metrics)
+        if (pathname === "/api/archon/telemetry" && request.method === "GET") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const archonBase = (process.env.ARCHON_API_BASE_URL || "").trim().replace(/\/+$/, "");
+          if (!archonBase) {
+            sendJson(response, 503, { connected: false, error: "ARCHON_API_BASE_URL is not configured." });
+            return;
+          }
+          const adminKey = String(request.headers["x-archon-key"] || "");
+          if (!adminKey) {
+            sendJson(response, 400, { connected: false, error: "Provide your ArchonCoreX Admin API key in X-Archon-Key header to fetch live telemetry." });
+            return;
+          }
+          try {
+            const [agentsRes, metricsRes, approvalsRes, auditRes] = await Promise.all([
+              fetch(`${archonBase}/v1/monitoring/agents`, { headers: { "X-API-Key": adminKey } }),
+              fetch(`${archonBase}/v1/metrics`, { headers: { "X-API-Key": adminKey } }),
+              fetch(`${archonBase}/v1/approvals`, { headers: { "X-API-Key": adminKey } }),
+              fetch(`${archonBase}/v1/audit`, { headers: { "X-API-Key": adminKey } })
+            ]);
+            if (!agentsRes.ok) {
+              sendJson(response, agentsRes.status, { connected: false, error: `ArchonCoreX returned ${agentsRes.status}` });
+              return;
+            }
+            sendJson(response, 200, {
+              connected: true,
+              agents: await agentsRes.json(),
+              metrics: metricsRes.ok ? await metricsRes.json() : null,
+              approvals: approvalsRes.ok ? await approvalsRes.json() : null,
+              audit: auditRes.ok ? await auditRes.json() : null
+            });
+          } catch (err) {
+            sendJson(response, 502, { connected: false, error: `Unable to reach ArchonCoreX backend: ${err.message}` });
+          }
           return;
         }
 
@@ -575,6 +909,14 @@ function createApp(options = {}) {
             return;
           }
 
+          const upiVerifyMatch = pathname.match(/^\/api\/admin\/upi\/([^/]+)\/verify$/);
+          if (upiVerifyMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = adminVerifyDirectUpi(db, adminSession.user, upiVerifyMatch[1], data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
           const userStatusMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/status$/);
           if (userStatusMatch && request.method === "POST") {
             const { data } = await readJsonBody(request);
@@ -602,6 +944,49 @@ function createApp(options = {}) {
           if (pathname === "/api/admin/changelog" && request.method === "POST") {
             const { data } = await readJsonBody(request);
             const result = createChangelogEntry(db, adminSession.user, data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          if (pathname === "/api/admin/releases" && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = createRelease(db, adminSession.user, data, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const retryProvMatch = pathname.match(/^\/api\/admin\/provisioning\/([^/]+)\/retry$/);
+          if (retryProvMatch && request.method === "POST") {
+            const result = runPurchaseToDeliveryProvisioning(db, retryProvMatch[1], ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          if (pathname === "/api/admin/licenses/issue" && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const targetUser = db.prepare("SELECT * FROM users WHERE id = ? OR email = ?").get(String(data.userId || ""), String(data.email || "").toLowerCase());
+            const plan = db.prepare("SELECT * FROM plans WHERE slug = ?").get(String(data.planSlug || "business"));
+            if (!targetUser || !plan) {
+              sendJson(response, 404, { error: "Target user or plan not found." });
+              return;
+            }
+            const org = db.prepare("SELECT id FROM organizations WHERE owner_user_id = ? LIMIT 1").get(targetUser.id);
+            const lic = issueSignedLicense(db, {
+              userId: targetUser.id,
+              organizationId: org ? org.id : `org_${targetUser.id}`,
+              subscription: { id: null, current_period_end: data.expiresAt || new Date(Date.now() + 365 * 86400_000).toISOString() },
+              plan,
+              deliveryModel: data.deliveryModel || "self_hosted",
+              actorUserId: adminSession.user.id
+            });
+            sendJson(response, 201, { license: lic });
+            return;
+          }
+
+          const revLicMatch = pathname.match(/^\/api\/admin\/licenses\/([^/]+)\/revoke$/);
+          if (revLicMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = revokeLicense(db, adminSession.user, revLicMatch[1], data.reason, ip);
             sendJson(response, result.status, result.error ? { error: result.error } : result);
             return;
           }

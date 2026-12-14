@@ -5,14 +5,17 @@ const { recordAudit } = require("./db");
 const { RazorpayAdapter } = require("./payments/razorpayAdapter");
 const { StripeAdapter } = require("./payments/stripeAdapter");
 const { PayPalAdapter } = require("./payments/paypalAdapter");
+const { DirectUpiAdapter } = require("./payments/directUpiAdapter");
 const { selectPaymentProvider } = require("./payments/router");
 const { getBusinessInfo } = require("./invoices");
 const { sendTransactionalEmail } = require("./notifications");
+const { runPurchaseToDeliveryProvisioning } = require("./provisioning");
 
 const defaultAdapters = {
   razorpay: new RazorpayAdapter(),
   stripe: new StripeAdapter(),
-  paypal: new PayPalAdapter()
+  paypal: new PayPalAdapter(),
+  direct_upi: new DirectUpiAdapter()
 };
 
 function getGracePeriodDays() {
@@ -183,7 +186,7 @@ function syncEntitlement(db, subscription, plan) {
 async function createCheckoutOrder(
   db,
   user,
-  { planSlug, billingCycle = "monthly", currency, provider: requestedProvider = null, couponCode = "", idempotencyKey = "" },
+  { planSlug, billingCycle = "monthly", currency, provider: requestedProvider = null, deliveryModel = "hosted_saas", couponCode = "", idempotencyKey = "" },
   ipAddress = "",
   adapters = defaultAdapters
 ) {
@@ -221,6 +224,12 @@ async function createCheckoutOrder(
 
   const plan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(cleanString(planSlug, 64));
   if (!plan) return { error: "Selected plan not found or inactive.", status: 404 };
+
+  const allowedModels = JSON.parse(plan.allowed_delivery_models_json || '["hosted_saas"]');
+  const reqDelivery = ["hosted_saas", "self_hosted", "hybrid"].includes(deliveryModel) ? deliveryModel : "hosted_saas";
+  if (!allowedModels.includes(reqDelivery)) {
+    return { error: `The ${plan.name} plan does not support ${reqDelivery}. Allowed: ${allowedModels.join(", ")}.`, status: 403 };
+  }
 
   const pricing = calculatePlanPrice(db, {
     plan,
@@ -266,20 +275,20 @@ async function createCheckoutOrder(
       INSERT INTO orders (
         id, idempotency_key, user_id, product_id, plan_id, billing_cycle, currency,
         subtotal_minor, discount_minor, tax_minor, total_minor, coupon_id,
-        provider, provider_order_id, provider_checkout_url, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        provider, provider_order_id, provider_checkout_url, delivery_model, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
     `).run(
       orderId, cleanIdem || null, user.id, plan.product_id || "prod_archoncorex", plan.id, cycle, curCode,
       pricing.subtotalMinor, pricing.discountMinor, pricing.taxMinor, pricing.totalMinor,
       pricing.coupon ? pricing.coupon.id : null,
-      route.provider, gatewayOrder.providerOrderId, gatewayOrder.checkoutUrl || "", ts, ts
+      route.provider, gatewayOrder.providerOrderId, gatewayOrder.checkoutUrl || "", reqDelivery, ts, ts
     );
 
     db.prepare(`
       INSERT INTO subscriptions (
-        id, user_id, product_id, plan_id, billing_cycle, currency, status, gateway, gateway_subscription_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-    `).run(subId, user.id, plan.product_id || "prod_archoncorex", plan.id, cycle, curCode, route.provider, gatewayOrder.providerOrderId, ts, ts);
+        id, user_id, product_id, plan_id, billing_cycle, currency, delivery_model, status, gateway, gateway_subscription_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+    `).run(subId, user.id, plan.product_id || "prod_archoncorex", plan.id, cycle, curCode, reqDelivery, route.provider, gatewayOrder.providerOrderId, ts, ts);
 
     recordSubscriptionEvent(db, { subscriptionId: subId, fromState: "none", toState: "pending", reason: "Checkout order created" });
 
@@ -359,7 +368,11 @@ async function createCheckoutOrder(
       gateway: route.provider,
       mode: gatewayOrder.mode,
       providerConfigured: gatewayOrder.providerConfigured,
-      keyId: gatewayOrder.keyId
+      keyId: gatewayOrder.keyId,
+      upiUri: gatewayOrder.upiUri || "",
+      upiId: gatewayOrder.upiId || "",
+      payeeName: gatewayOrder.payeeName || "",
+      qrDataUrl: gatewayOrder.qrDataUrl || ""
     }
   };
 }
@@ -527,11 +540,14 @@ function activateSubscriptionFromVerifiedPayment(
     ipAddress
   });
 
+  const provisioning = runPurchaseToDeliveryProvisioning(db, order.id, ipAddress);
+
   return {
     status: 200,
     activated: true,
     subscription: db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id),
-    invoice
+    invoice,
+    provisioning
   };
 }
 
@@ -1063,10 +1079,96 @@ async function capturePayPalOrder(db, user, { orderId, providerOrderId }, ipAddr
   );
 }
 
+function submitDirectUpiUtr(db, user, { orderId, utrNumber }, ipAddress = "") {
+  const cleanOrderId = cleanString(orderId, 80);
+  const cleanUtr = cleanString(utrNumber, 32).toUpperCase();
+  if (!/^[A-Z0-9]{10,24}$/.test(cleanUtr)) {
+    return { error: "Please enter a valid 10-24 character UPI UTR / Reference Number.", status: 400 };
+  }
+
+  const order = db.prepare("SELECT * FROM orders WHERE id = ? AND provider = 'direct_upi'").get(cleanOrderId);
+  if (!order || (user.role !== "admin" && order.user_id !== user.id)) {
+    return { error: "Direct UPI order not found.", status: 404 };
+  }
+  if (order.status === "paid") {
+    return { error: "Order is already paid.", status: 400 };
+  }
+
+  const dupUtr = db.prepare("SELECT id FROM orders WHERE utr_number = ? AND id != ?").get(cleanUtr, order.id);
+  if (dupUtr) {
+    return { error: "This UTR number has already been submitted for another order.", status: 409 };
+  }
+
+  db.prepare("UPDATE orders SET utr_number = ?, status = 'pending_verification', updated_at = ? WHERE id = ?")
+    .run(cleanUtr, nowIso(), order.id);
+
+  recordAudit(db, {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "upi.utr_submitted",
+    targetType: "order",
+    targetId: order.id,
+    metadata: { utr_number: cleanUtr },
+    ipAddress
+  });
+
+  return { status: 200, submitted: true, orderId: order.id, utrNumber: cleanUtr, orderStatus: "pending_verification" };
+}
+
+function adminVerifyDirectUpi(db, adminUser, orderId, { action = "approve" }, ipAddress = "") {
+  const order = db.prepare("SELECT * FROM orders WHERE id = ? AND provider = 'direct_upi'").get(cleanString(orderId, 80));
+  if (!order) return { error: "Direct UPI order not found.", status: 404 };
+
+  if (action === "reject") {
+    const res = handleFailedPayment(db, {
+      internalOrderId: order.id,
+      providerOrderId: order.provider_order_id,
+      reason: "UPI UTR rejected by admin",
+      eventType: "admin.upi_rejected"
+    });
+    recordAudit(db, {
+      actorUserId: adminUser.id,
+      actorEmail: adminUser.email,
+      action: "admin.upi_rejected",
+      targetType: "order",
+      targetId: order.id,
+      metadata: { utr_number: order.utr_number },
+      ipAddress
+    });
+    return res;
+  }
+
+  const res = activateSubscriptionFromVerifiedPayment(
+    db,
+    {
+      internalOrderId: order.id,
+      providerOrderId: order.provider_order_id,
+      providerPaymentId: order.utr_number || `utr_${order.id}`,
+      eventType: "admin.upi_approved",
+      verifiedViaWebhook: false
+    },
+    ipAddress
+  );
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.upi_approved",
+    targetType: "order",
+    targetId: order.id,
+    metadata: { utr_number: order.utr_number },
+    ipAddress
+  });
+
+  return res;
+}
+
 module.exports = {
   calculatePlanPrice,
   createCheckoutOrder,
   capturePayPalOrder,
+  submitDirectUpiUtr,
+  adminVerifyDirectUpi,
   activateSubscriptionFromVerifiedPayment,
   handleFailedPayment,
   handleRefundConfirmed,

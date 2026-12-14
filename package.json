@@ -17,6 +17,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "google-auth-library": "^11.4.0",
+    "qrcode": "^1.5.4",
     "razorpay": "^2.9.8",
     "stripe": "^23.3.0"
   }
