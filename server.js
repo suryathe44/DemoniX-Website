@@ -57,6 +57,7 @@ const {
   submitDirectUpiUtr
 } = require("./src/billing");
 const {
+  approveEnterpriseDiscount,
   createChangelogEntry,
   createCoupon,
   createEnterpriseLead,
@@ -66,6 +67,7 @@ const {
   setUserStatus,
   toggleCurrency,
   togglePaymentProvider,
+  updateCouponEligiblePlans,
   updatePlan,
   updateSupportRequestStatus
 } = require("./src/admin");
@@ -233,13 +235,17 @@ function createApp(options = {}) {
           let foundingCampaign = null;
           if (cpn) {
             const used = db.prepare("SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id = ? AND status = 'succeeded'").get(cpn.id).count;
+            const remaining = Math.max(0, cpn.max_redemptions - used);
             foundingCampaign = {
               code: cpn.code,
               discountPercent: cpn.discount_value,
               maxRedemptions: cpn.max_redemptions,
               usedRedemptions: used,
-              remainingRedemptions: Math.max(0, cpn.max_redemptions - used),
-              campaignStatus: cpn.campaign_status
+              remainingRedemptions: remaining,
+              autoApply: Boolean(cpn.auto_apply),
+              eligiblePlans: JSON.parse(cpn.eligible_plans_json || "[]"),
+              campaignStatus: cpn.campaign_status,
+              offerEnded: remaining <= 0 || cpn.campaign_status === "deactivated"
             };
           }
           sendJson(response, 200, { plans, currencies, providers, foundingCampaign });
@@ -248,6 +254,7 @@ function createApp(options = {}) {
 
         if (pathname === "/api/billing/preview" && request.method === "POST") {
           const { data } = await readJsonBody(request);
+          const session = getSessionUser(db, request);
           const plan = db.prepare("SELECT * FROM plans WHERE slug = ? AND is_active = 1").get(String(data.planSlug || ""));
           if (!plan) {
             sendJson(response, 404, { error: "Plan not found." });
@@ -257,7 +264,8 @@ function createApp(options = {}) {
             plan,
             billingCycle: data.billingCycle || "monthly",
             currency: data.currency || "INR",
-            couponCode: data.couponCode || ""
+            couponCode: data.couponCode || "",
+            user: session ? session.user : null
           });
           sendJson(response, preview.error ? (preview.status || 400) : 200, preview);
           return;
@@ -897,6 +905,21 @@ function createApp(options = {}) {
           if (couponStatusMatch && request.method === "POST") {
             const { data } = await readJsonBody(request);
             const result = setCouponCampaignStatus(db, adminSession.user, couponStatusMatch[1], data.status, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const couponPlansMatch = pathname.match(/^\/api\/admin\/coupons\/([^/]+)\/eligible-plans$/);
+          if (couponPlansMatch && request.method === "PUT") {
+            const { data } = await readJsonBody(request);
+            const result = updateCouponEligiblePlans(db, adminSession.user, couponPlansMatch[1], data.eligiblePlans, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const entApproveMatch = pathname.match(/^\/api\/admin\/enterprise\/([^/]+)\/approve-discount$/);
+          if (entApproveMatch && request.method === "POST") {
+            const result = approveEnterpriseDiscount(db, adminSession.user, entApproveMatch[1], ip);
             sendJson(response, result.status, result.error ? { error: result.error } : result);
             return;
           }

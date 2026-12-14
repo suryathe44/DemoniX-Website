@@ -394,6 +394,13 @@ function seedDefaults(db) {
       ) VALUES (?, 'DEMONIX75', 'percent', 75, 'INR', 15, 1, 'active', 1, 1, ?)
     `).run("cpn_demonix75", ts);
   }
+  try {
+    db.prepare(`
+      UPDATE coupons SET auto_apply = 1, eligible_plans_json = ? WHERE code = 'DEMONIX75'
+    `).run(JSON.stringify(["developer", "startup-team", "business", "business-plus"]));
+  } catch {
+    // auto_apply added in 009
+  }
 
   // Align Business plan base price (₹25,000/mo) and allowed_delivery_models_json
   const deliveryMap = {

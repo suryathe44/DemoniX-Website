@@ -70,8 +70,42 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
   let discountMinor = 0;
   let coupon = null;
   let couponStats = null;
+  let autoApplied = false;
+  let offerEnded = false;
+  let offerMessage = "";
 
-  if (cleanCode) {
+  if (!cleanCode) {
+    // Check for active auto-apply founding campaign (e.g., DEMONIX75)
+    const autoCpn = db.prepare("SELECT * FROM coupons WHERE auto_apply = 1 ORDER BY created_at DESC LIMIT 1").get();
+    if (autoCpn) {
+      const eligiblePlans = JSON.parse(autoCpn.eligible_plans_json || "[]");
+      const planEligible = eligiblePlans.length === 0 || eligiblePlans.includes(plan.slug);
+      couponStats = getCouponStats(db, autoCpn);
+
+      if (autoCpn.campaign_status === "active" && autoCpn.is_active && planEligible) {
+        if (couponStats.maxRedemptions > 0 && couponStats.remainingCount <= 0) {
+          offerEnded = true;
+          offerMessage = "This launch offer has ended.";
+        } else {
+          let userEligible = true;
+          if (user) {
+            if (autoCpn.requires_verified_user && !user.email_verified) userEligible = false;
+            const prior = db.prepare(`
+              SELECT status FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ? AND status = 'succeeded'
+            `).get(autoCpn.id, user.id);
+            if (prior) userEligible = false;
+          }
+          if (userEligible) {
+            coupon = autoCpn;
+            autoApplied = true;
+          }
+        }
+      } else if (couponStats.maxRedemptions > 0 && couponStats.remainingCount <= 0) {
+        offerEnded = true;
+        offerMessage = "This launch offer has ended.";
+      }
+    }
+  } else {
     coupon = db.prepare("SELECT * FROM coupons WHERE code = ?").get(cleanCode);
     if (!coupon) {
       return { error: "Invalid coupon code.", status: 400 };
@@ -86,9 +120,14 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
       return { error: "Coupon has expired.", status: 400 };
     }
 
+    const eligiblePlans = JSON.parse(coupon.eligible_plans_json || "[]");
+    if (eligiblePlans.length > 0 && !eligiblePlans.includes(plan.slug)) {
+      return { error: `Coupon ${cleanCode} is not eligible for the ${plan.name} plan.`, status: 400 };
+    }
+
     couponStats = getCouponStats(db, coupon);
     if (couponStats.maxRedemptions > 0 && couponStats.remainingCount <= 0) {
-      return { error: `Coupon ${cleanCode} has reached its maximum limit of ${couponStats.maxRedemptions} redemptions.`, status: 409 };
+      return { error: "This launch offer has ended.", status: 409, offerEnded: true };
     }
 
     if (enforceUserCheck && coupon.requires_verified_user) {
@@ -102,12 +141,14 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
         return { error: `You have already redeemed ${cleanCode}. Limit is 1 redemption per verified customer.`, status: 409 };
       }
     }
+  }
 
+  if (coupon) {
     if (coupon.discount_type === "percent") {
       discountMinor = Math.round((subtotalMinor * coupon.discount_value) / 100);
     } else if (coupon.discount_type === "fixed") {
       if (coupon.currency_code !== currency) {
-        return { error: `Coupon ${cleanCode} is only valid for ${coupon.currency_code}.`, status: 400 };
+        return { error: `Coupon ${coupon.code} is only valid for ${coupon.currency_code}.`, status: 400 };
       }
       discountMinor = Math.min(subtotalMinor, coupon.discount_value * 100);
     }
@@ -124,11 +165,16 @@ function calculatePlanPrice(db, { plan, billingCycle = "monthly", currency = "IN
   return {
     subtotalMinor,
     discountMinor,
+    discountPercent: coupon && coupon.discount_type === "percent" ? coupon.discount_value : 0,
     taxMinor,
     totalMinor,
     renewalSubtotalMinor: subtotalMinor,
     renewalTaxMinor,
     renewalTotalMinor,
+    autoApplied,
+    appliedCouponCode: coupon ? coupon.code : null,
+    offerEnded,
+    offerMessage,
     firstPeriodOnly: coupon ? Boolean(coupon.first_period_only) : false,
     remainingRedemptions: couponStats ? couponStats.remainingCount : null,
     maxRedemptions: couponStats ? couponStats.maxRedemptions : null,
@@ -361,6 +407,9 @@ async function createCheckoutOrder(
       taxMinor: pricing.taxMinor,
       totalMinor: pricing.totalMinor,
       renewalTotalMinor: pricing.renewalTotalMinor,
+      autoApplied: pricing.autoApplied,
+      appliedCouponCode: pricing.appliedCouponCode,
+      discountPercent: pricing.discountPercent,
       firstPeriodOnly: pricing.firstPeriodOnly,
       remainingRedemptions: pricing.remainingRedemptions,
       amountInr: Math.round(pricing.totalMinor / 100),

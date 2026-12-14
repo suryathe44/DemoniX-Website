@@ -86,9 +86,12 @@ test("End-to-end SaaS lifecycle: auth, RBAC, checkout, signed webhook, API keys,
     });
     assert.equal(checkoutRes.status, 201);
     const { checkout } = await checkoutRes.json();
+    assert.equal(checkout.autoApplied, true);
+    assert.equal(checkout.appliedCouponCode, "DEMONIX75");
     assert.equal(checkout.subtotalMinor, 199900);
-    assert.equal(checkout.taxMinor, 35982);
-    assert.equal(checkout.amountInr, 2359);
+    assert.equal(checkout.discountMinor, 149925);
+    assert.equal(checkout.taxMinor, 8996);
+    assert.equal(checkout.amountInr, 590);
     assert.equal(checkout.mode, "test");
 
     // Verify subscription is still pending

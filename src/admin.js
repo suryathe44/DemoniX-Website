@@ -104,6 +104,16 @@ function getAdminOverview(db) {
   const releases = db.prepare("SELECT * FROM releases ORDER BY published_at DESC LIMIT 50").all();
   const provisioningJobs = db.prepare("SELECT * FROM provisioning_jobs ORDER BY created_at DESC LIMIT 100").all();
   const emailDeliveries = db.prepare("SELECT * FROM email_notifications ORDER BY created_at DESC LIMIT 100").all();
+  const couponRedemptions = db.prepare(`
+    SELECT cr.*, c.code AS coupon_code, u.email AS user_email, o.provider_order_id, t.provider_payment_id, o.total_minor, o.currency
+    FROM coupon_redemptions cr
+    JOIN coupons c ON c.id = cr.coupon_id
+    JOIN users u ON u.id = cr.user_id
+    LEFT JOIN orders o ON o.id = cr.order_id
+    LEFT JOIN transactions t ON t.order_id = cr.order_id
+    ORDER BY cr.updated_at DESC
+    LIMIT 100
+  `).all();
 
   const activeSubs = subscriptions.filter((s) => s.status === "active");
   const cancelledSubs = subscriptions.filter((s) => s.status === "cancelled" || s.status === "expired");
@@ -150,6 +160,7 @@ function getAdminOverview(db) {
     releases,
     provisioningJobs,
     emailDeliveries,
+    couponRedemptions,
     invoices,
     apiUsage,
     supportRequests,
@@ -283,6 +294,43 @@ function createRelease(db, adminUser, body, ipAddress = "") {
     ipAddress
   });
   return { status: 201, release: db.prepare("SELECT * FROM releases WHERE id = ?").get(id) };
+}
+
+function updateCouponEligiblePlans(db, adminUser, couponId, eligiblePlans, ipAddress = "") {
+  const coupon = db.prepare("SELECT * FROM coupons WHERE id = ? OR code = ?").get(couponId, String(couponId).toUpperCase());
+  if (!coupon) return { error: "Coupon not found.", status: 404 };
+  const list = Array.isArray(eligiblePlans)
+    ? eligiblePlans.map((s) => cleanString(s, 64)).filter(Boolean)
+    : [];
+  db.prepare("UPDATE coupons SET eligible_plans_json = ? WHERE id = ?").run(JSON.stringify(list), coupon.id);
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.coupon_eligible_plans_updated",
+    targetType: "coupon",
+    targetId: coupon.id,
+    metadata: { eligible_plans: list },
+    ipAddress
+  });
+  return { status: 200, coupon: db.prepare("SELECT * FROM coupons WHERE id = ?").get(coupon.id) };
+}
+
+function approveEnterpriseDiscount(db, adminUser, leadId, ipAddress = "") {
+  const lead = db.prepare("SELECT * FROM enterprise_leads WHERE id = ?").get(leadId);
+  if (!lead) return { error: "Enterprise lead not found.", status: 404 };
+  const ts = nowIso();
+  db.prepare("UPDATE enterprise_leads SET discount_approved = 1, approved_by = ?, status = 'qualified', updated_at = ? WHERE id = ?")
+    .run(adminUser.id, ts, lead.id);
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.enterprise_discount_approved",
+    targetType: "enterprise_lead",
+    targetId: lead.id,
+    metadata: { company: lead.company, email: lead.email },
+    ipAddress
+  });
+  return { status: 200, lead: db.prepare("SELECT * FROM enterprise_leads WHERE id = ?").get(lead.id) };
 }
 
 function updatePlan(db, adminUser, planId, body, ipAddress = "") {
@@ -468,5 +516,7 @@ module.exports = {
   toggleCurrency,
   createCoupon,
   setCouponCampaignStatus,
-  createRelease
+  createRelease,
+  updateCouponEligiblePlans,
+  approveEnterpriseDiscount
 };

@@ -274,12 +274,8 @@
     const couponInput = document.getElementById("pricing-coupon");
     async function refreshPricePreview() {
       const previewPanel = document.getElementById("price-preview-panel");
-      if (!previewPanel || !couponInput) return;
-      const code = couponInput.value.trim().toUpperCase();
-      if (!code) {
-        previewPanel.hidden = true;
-        return;
-      }
+      if (!previewPanel) return;
+      const code = couponInput ? couponInput.value.trim().toUpperCase() : "";
       const samplePlan = cachedPlans.find((p) => !p.is_custom_pricing);
       if (!samplePlan) return;
       try {
@@ -292,9 +288,16 @@
             couponCode: code
           })
         });
-        const remText = p.remainingRedemptions !== null ? ` (${p.remainingRedemptions} of ${p.maxRedemptions} remaining)` : "";
-        previewPanel.textContent = `Coupon ${code}${remText} preview on ${samplePlan.name}: Original ${formatMinor(p.subtotalMinor, selectedCurrency)} → Discount -${formatMinor(p.discountMinor, selectedCurrency)} → First-Period Total (incl. tax) ${formatMinor(p.totalMinor, selectedCurrency)} · Subsequent Renewals: ${formatMinor(p.renewalTotalMinor, selectedCurrency)}.`;
-        previewPanel.hidden = false;
+        if (p.appliedCouponCode) {
+          const remText = p.remainingRedemptions !== null ? ` · Availability: ${p.remainingRedemptions} of ${p.maxRedemptions} remaining` : "";
+          previewPanel.textContent = `${p.appliedCouponCode} — ${p.discountPercent}% discount${p.autoApplied ? " automatically applied" : ""} (${samplePlan.name}) | Original: ${formatMinor(p.subtotalMinor, selectedCurrency)} | Discount (-${p.discountPercent}%): -${formatMinor(p.discountMinor, selectedCurrency)} | Final First-Period (incl. tax): ${formatMinor(p.totalMinor, selectedCurrency)} | Normal Renewal Price: ${formatMinor(p.renewalTotalMinor, selectedCurrency)}${remText}`;
+          previewPanel.hidden = false;
+        } else if (p.offerEnded) {
+          previewPanel.textContent = "This launch offer has ended.";
+          previewPanel.hidden = false;
+        } else {
+          previewPanel.hidden = true;
+        }
       } catch (err) {
         previewPanel.textContent = err.message;
         previewPanel.hidden = false;
@@ -306,21 +309,34 @@
       couponInput.addEventListener("blur", refreshPricePreview);
     }
 
+    document.querySelectorAll("[data-billing-cycle]").forEach((btn) => {
+      btn.addEventListener("click", () => { setTimeout(refreshPricePreview, 0); });
+    });
+    if (curSelect) {
+      curSelect.addEventListener("change", () => { setTimeout(refreshPricePreview, 0); });
+    }
+
     try {
       const data = await api("/api/plans");
       cachedPlans = data.plans || [];
       const banner = document.getElementById("campaign-banner");
       if (banner && data.foundingCampaign) {
         const fc = data.foundingCampaign;
-        if (fc.campaignStatus === "active" && fc.remainingRedemptions > 0) {
-          banner.textContent = `Founding Customer Campaign (${fc.code}): ${fc.discountPercent}% off your first billing period across Developer, Startup Team, Business & Business Plus — ${fc.remainingRedemptions} of ${fc.maxRedemptions} redemptions remaining. Enterprise requires admin approval.`;
+        if (fc.offerEnded || fc.remainingRedemptions <= 0) {
+          banner.className = "alert-box";
+          banner.textContent = "This launch offer has ended.";
+          banner.hidden = false;
+        } else if (fc.campaignStatus === "active") {
+          banner.textContent = `${fc.code} — ${fc.discountPercent}% discount automatically applied! (${fc.remainingRedemptions} of ${fc.maxRedemptions} redemptions remaining across eligible plans; first billing period only; Enterprise requires manual approval.)`;
           banner.hidden = false;
         } else if (fc.campaignStatus === "paused") {
+          banner.className = "alert-box";
           banner.textContent = `Founding Customer Campaign (${fc.code}) is currently paused.`;
           banner.hidden = false;
         }
       }
       renderPlans();
+      await refreshPricePreview();
     } catch (err) {
       showAlert("pricing-alert", err.message, "error");
     }
@@ -1201,6 +1217,22 @@
           cpnBody.appendChild(tr);
         }
 
+        // Coupon Redemptions
+        const redBody = document.getElementById("admin-redemptions-tbody");
+        if (redBody) {
+          redBody.textContent = "";
+          for (const cr of data.couponRedemptions || []) {
+            const tr = el("tr");
+            tr.appendChild(el("td", { text: cr.user_email }));
+            tr.appendChild(el("td", { text: cr.coupon_code }));
+            tr.appendChild(el("td", { text: cr.plan_slug }));
+            tr.appendChild(el("td", { text: String(cr.provider).toUpperCase() }));
+            tr.appendChild(el("td", { text: cr.provider_payment_id || cr.provider_order_id || cr.order_id || "—" }));
+            tr.appendChild(el("td", {}, [statusPill(cr.status === "succeeded" ? "active" : cr.status === "released" ? "expired" : "open")]));
+            redBody.appendChild(tr);
+          }
+        }
+
         // Customers
         const custBody = document.getElementById("admin-customers-tbody");
         custBody.textContent = "";
@@ -1359,6 +1391,19 @@
           tr.appendChild(el("td", { text: l.inquiry_type }));
           tr.appendChild(el("td", { text: l.agent_scale || "—" }));
           tr.appendChild(el("td", { text: l.message.slice(0, 100) }));
+          const tdDisc = el("td");
+          if (l.discount_approved) {
+            tdDisc.appendChild(statusPill("active"));
+          } else {
+            const appDiscBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Approve 75%" });
+            appDiscBtn.addEventListener("click", async () => {
+              await api(`/api/admin/enterprise/${l.id}/approve-discount`, { method: "POST", body: "{}" });
+              showAlert("admin-alert", `Approved Enterprise discount for ${l.company}.`, "success");
+              loadAdmin();
+            });
+            tdDisc.appendChild(appDiscBtn);
+          }
+          tr.appendChild(tdDisc);
           tr.appendChild(el("td", { text: l.created_at.slice(0, 10) }));
           leadsBody.appendChild(tr);
         }
