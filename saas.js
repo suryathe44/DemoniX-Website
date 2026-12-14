@@ -1400,9 +1400,9 @@
         }
 
         // Provisioning Jobs
-        const provBody = document.getElementById("admin-prov-tbody");
-        if (provBody) {
-          provBody.textContent = "";
+        const provJobsBody = document.getElementById("admin-prov-tbody");
+        if (provJobsBody) {
+          provJobsBody.textContent = "";
           for (const j of data.provisioningJobs || []) {
             const tr = el("tr");
             tr.appendChild(el("td", { text: j.id }));
@@ -1421,7 +1421,7 @@
               tdAct.appendChild(rBtn);
             }
             tr.appendChild(tdAct);
-            provBody.appendChild(tr);
+            provJobsBody.appendChild(tr);
           }
         }
 
