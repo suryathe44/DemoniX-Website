@@ -3,11 +3,13 @@
 const { generateId } = require("../security");
 
 function getConfig() {
-  const env = process.env.PAYPAL_ENVIRONMENT === "live" ? "live" : "sandbox";
+  const rawMode = (process.env.PAYPAL_MODE || process.env.PAYPAL_ENVIRONMENT || "sandbox").toLowerCase();
+  const env = rawMode === "live" ? "live" : "sandbox";
   return {
     clientId: process.env.PAYPAL_CLIENT_ID || "",
     clientSecret: process.env.PAYPAL_CLIENT_SECRET || "",
     webhookId: process.env.PAYPAL_WEBHOOK_ID || "",
+    businessEmail: (process.env.PAYPAL_BUSINESS_EMAIL || "").trim(),
     environment: env,
     baseUrl: env === "live" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com"
   };
@@ -56,6 +58,18 @@ class PayPalAdapter {
     }
 
     const baseAppUrl = process.env.APP_BASE_URL || "http://127.0.0.1:5175";
+    const purchaseUnit = {
+      reference_id: orderId,
+      custom_id: orderId,
+      description: `ArchonCoreX — ${planName} (${billingCycle})`,
+      amount: {
+        currency_code: currency.toUpperCase(),
+        value: (Number(amountMinor) / 100).toFixed(2)
+      }
+    };
+    if (cfg.businessEmail) {
+      purchaseUnit.payee = { email_address: cfg.businessEmail };
+    }
     const res = await fetch(`${cfg.baseUrl}/v2/checkout/orders`, {
       method: "POST",
       headers: {
@@ -64,17 +78,7 @@ class PayPalAdapter {
       },
       body: JSON.stringify({
         intent: "CAPTURE",
-        purchase_units: [
-          {
-            reference_id: orderId,
-            custom_id: orderId,
-            description: `ArchonCoreX — ${planName} (${billingCycle})`,
-            amount: {
-              currency_code: currency.toUpperCase(),
-              value: (Number(amountMinor) / 100).toFixed(2)
-            }
-          }
-        ],
+        purchase_units: [purchaseUnit],
         application_context: {
           brand_name: "DemoniX",
           return_url: successUrl || `${baseAppUrl}/portal?paypal_return=1&order_id=${encodeURIComponent(orderId)}`,

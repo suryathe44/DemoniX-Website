@@ -57,12 +57,15 @@ const {
   submitDirectUpiUtr
 } = require("./src/billing");
 const {
+  adminChangeSubscriptionPlan,
+  adminSetSubscriptionStatus,
   approveEnterpriseDiscount,
   createChangelogEntry,
   createCoupon,
   createEnterpriseLead,
   createRelease,
   getAdminOverview,
+  getCustomerActivity,
   setCouponCampaignStatus,
   setUserStatus,
   toggleCurrency,
@@ -944,6 +947,29 @@ function createApp(options = {}) {
           if (userStatusMatch && request.method === "POST") {
             const { data } = await readJsonBody(request);
             const result = setUserStatus(db, adminSession.user, userStatusMatch[1], data.status, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const custActMatch = pathname.match(/^\/api\/admin\/customers\/([^/]+)\/activity$/);
+          if (custActMatch && request.method === "GET") {
+            const result = getCustomerActivity(db, custActMatch[1]);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const subStatusMatch = pathname.match(/^\/api\/admin\/subscriptions\/([^/]+)\/status$/);
+          if (subStatusMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = adminSetSubscriptionStatus(db, adminSession.user, subStatusMatch[1], data.status, ip);
+            sendJson(response, result.status, result.error ? { error: result.error } : result);
+            return;
+          }
+
+          const subPlanMatch = pathname.match(/^\/api\/admin\/subscriptions\/([^/]+)\/change-plan$/);
+          if (subPlanMatch && request.method === "POST") {
+            const { data } = await readJsonBody(request);
+            const result = adminChangeSubscriptionPlan(db, adminSession.user, subPlanMatch[1], data.targetPlanSlug, ip);
             sendJson(response, result.status, result.error ? { error: result.error } : result);
             return;
           }

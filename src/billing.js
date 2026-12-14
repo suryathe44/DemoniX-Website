@@ -8,7 +8,7 @@ const { PayPalAdapter } = require("./payments/paypalAdapter");
 const { DirectUpiAdapter } = require("./payments/directUpiAdapter");
 const { selectPaymentProvider } = require("./payments/router");
 const { getBusinessInfo } = require("./invoices");
-const { sendTransactionalEmail } = require("./notifications");
+const { sendAdminAlert, sendTransactionalEmail } = require("./notifications");
 const { runPurchaseToDeliveryProvisioning } = require("./provisioning");
 const { syncToGoogleSheets } = require("./sheetsSync");
 
@@ -594,6 +594,12 @@ function activateSubscriptionFromVerifiedPayment(
     periodEnd: periodEnd.slice(0, 10)
   }).catch(() => {});
 
+  sendAdminAlert(db, {
+    eventKey: "payment_verified_and_activated",
+    subject: `Payment verified & ${plan.name} activated (${user.email})`,
+    summary: `Order ${order.id} | ${amountDisplay} via ${order.provider} (${providerPaymentId}) | Invoice ${invoice.invoice_number}.`
+  });
+
   recordAudit(db, {
     actorUserId: sub.user_id,
     actorEmail: user.email,
@@ -666,6 +672,11 @@ function handleFailedPayment(db, { providerOrderId, internalOrderId = null, prov
       toEmail: user.email,
       templateKey: "payment_failed",
       context: { orderId: order.id, provider: order.provider, reason }
+    });
+    sendAdminAlert(db, {
+      eventKey: "payment_failed",
+      subject: `Payment failed (${order.provider}): ${user.email}`,
+      summary: `Order ${order.id} failed via ${order.provider}: ${reason}`
     });
   }
 
@@ -939,6 +950,11 @@ async function cancelSubscription(db, user, subscriptionId, ipAddress = "", adap
     toEmail: user.email,
     templateKey: "subscription_cancelled",
     context: { planName: plan.name }
+  });
+  sendAdminAlert(db, {
+    eventKey: "subscription_cancelled",
+    subject: `Subscription cancelled: ${user.email}`,
+    summary: `Subscription ${sub.id} (${plan.name}) was cancelled.`
   });
 
   recordAudit(db, {

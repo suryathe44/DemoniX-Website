@@ -13,6 +13,7 @@ const {
 const { recordAudit } = require("./db");
 const { parseCookies } = require("./httpHelpers");
 const { syncToGoogleSheets } = require("./sheetsSync");
+const { sendAdminAlert, sendTransactionalEmail } = require("./notifications");
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -161,6 +162,12 @@ function registerUser(db, { email, name, company, password }, ipAddress = "") {
     authProvider: "local",
     emailVerified: false
   }).catch(() => {});
+
+  sendAdminAlert(db, {
+    eventKey: "new_customer_registered",
+    subject: `New customer registered: ${normalizedEmail}`,
+    summary: `Customer ${cleanName} (${normalizedEmail}) registered via email/password.`
+  });
 
   return {
     status: 201,
@@ -324,6 +331,26 @@ function getActiveSubscription(db, userId) {
       db.prepare("UPDATE subscriptions SET status = 'expired', updated_at = ? WHERE id = ?").run(ts, sub.id);
       db.prepare("UPDATE entitlements SET status = 'expired', updated_at = ? WHERE subscription_id = ?").run(ts, sub.id);
       sub.status = "expired";
+
+      const expiredUser = db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(userId);
+      if (expiredUser) {
+        sendTransactionalEmail(db, {
+          userId: expiredUser.id,
+          toEmail: expiredUser.email,
+          templateKey: "subscription_expired",
+          context: { planName: sub.plan_name }
+        });
+        syncToGoogleSheets("subscription_expired", {
+          email: expiredUser.email,
+          name: expiredUser.name,
+          planName: sub.plan_name
+        }).catch(() => {});
+        sendAdminAlert(db, {
+          eventKey: "subscription_expired",
+          subject: `Subscription expired: ${expiredUser.email}`,
+          summary: `Subscription ${sub.id} (${sub.plan_name}) for ${expiredUser.email} expired.`
+        });
+      }
     }
   }
   return sub;

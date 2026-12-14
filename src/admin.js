@@ -333,6 +333,93 @@ function approveEnterpriseDiscount(db, adminUser, leadId, ipAddress = "") {
   return { status: 200, lead: db.prepare("SELECT * FROM enterprise_leads WHERE id = ?").get(lead.id) };
 }
 
+function adminSetSubscriptionStatus(db, adminUser, subscriptionId, nextStatus, ipAddress = "") {
+  if (!["active", "suspended", "cancelled"].includes(nextStatus)) {
+    return { error: "Status must be active, suspended, or cancelled.", status: 400 };
+  }
+  const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subscriptionId);
+  if (!sub) return { error: "Subscription not found.", status: 404 };
+
+  const ts = nowIso();
+  const prev = sub.status;
+  let periodStart = sub.current_period_start;
+  let periodEnd = sub.current_period_end;
+  if (nextStatus === "active" && (!periodEnd || new Date(periodEnd).getTime() <= Date.now())) {
+    const days = sub.billing_cycle === "annual" ? 365 : 30;
+    periodStart = ts;
+    periodEnd = new Date(Date.now() + days * 86400_000).toISOString();
+  }
+
+  db.prepare(`
+    UPDATE subscriptions SET status = ?, current_period_start = ?, current_period_end = ?, updated_at = ? WHERE id = ?
+  `).run(nextStatus, periodStart, periodEnd, ts, sub.id);
+
+  db.prepare(`
+    INSERT INTO subscription_events (id, subscription_id, from_state, to_state, reason, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(generateId("sev"), sub.id, prev, nextStatus, `Admin changed status to ${nextStatus}`, ts);
+
+  const entStatus = nextStatus === "active" ? "active" : nextStatus === "suspended" ? "suspended" : "expired";
+  db.prepare("UPDATE entitlements SET status = ?, valid_until = ?, updated_at = ? WHERE subscription_id = ?")
+    .run(entStatus, periodEnd || null, ts, sub.id);
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: `admin.subscription_${nextStatus}`,
+    targetType: "subscription",
+    targetId: sub.id,
+    metadata: { from: prev, to: nextStatus },
+    ipAddress
+  });
+
+  return { status: 200, subscription: db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id) };
+}
+
+function adminChangeSubscriptionPlan(db, adminUser, subscriptionId, targetPlanSlug, ipAddress = "") {
+  const sub = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subscriptionId);
+  if (!sub) return { error: "Subscription not found.", status: 404 };
+  const plan = db.prepare("SELECT * FROM plans WHERE slug = ? OR id = ?").get(cleanString(targetPlanSlug, 64), cleanString(targetPlanSlug, 64));
+  if (!plan) return { error: "Target plan not found.", status: 404 };
+
+  const ts = nowIso();
+  const prevPlanId = sub.plan_id;
+  db.prepare("UPDATE subscriptions SET plan_id = ?, updated_at = ? WHERE id = ?").run(plan.id, ts, sub.id);
+  db.prepare(`
+    UPDATE entitlements SET plan_id = ?, api_limit_monthly = ?, max_agents = ?, max_users = ?, audit_retention_days = ?, updated_at = ?
+    WHERE subscription_id = ?
+  `).run(plan.id, plan.api_limit_monthly, plan.max_agents, plan.max_users, plan.audit_retention_days, ts, sub.id);
+
+  db.prepare(`
+    INSERT INTO subscription_events (id, subscription_id, from_state, to_state, reason, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(generateId("sev"), sub.id, sub.status, sub.status, `Admin changed plan to ${plan.slug}`, ts);
+
+  recordAudit(db, {
+    actorUserId: adminUser.id,
+    actorEmail: adminUser.email,
+    action: "admin.subscription_plan_changed",
+    targetType: "subscription",
+    targetId: sub.id,
+    metadata: { from_plan_id: prevPlanId, to_plan: plan.slug },
+    ipAddress
+  });
+
+  return { status: 200, subscription: db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id) };
+}
+
+function getCustomerActivity(db, targetUserId) {
+  const user = db.prepare("SELECT id, email, name, company, role, status, email_verified, created_at FROM users WHERE id = ?").get(targetUserId);
+  if (!user) return { error: "Customer not found.", status: 404 };
+
+  const orders = db.prepare("SELECT id, plan_id, billing_cycle, currency, total_minor, provider, delivery_model, status, delivery_status, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 25").all(user.id);
+  const subscriptions = db.prepare("SELECT s.*, p.name AS plan_name FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = ? ORDER BY s.created_at DESC").all(user.id);
+  const apiCalls = db.prepare("SELECT COUNT(*) AS count FROM api_usage_logs WHERE user_id = ?").get(user.id).count;
+  const auditEvents = db.prepare("SELECT action, target_type, target_id, ip_address, created_at FROM audit_events WHERE actor_user_id = ? ORDER BY created_at DESC LIMIT 25").all(user.id);
+
+  return { status: 200, user, orders, subscriptions, apiCalls, auditEvents };
+}
+
 function updatePlan(db, adminUser, planId, body, ipAddress = "") {
   const plan = db.prepare("SELECT * FROM plans WHERE id = ? OR slug = ?").get(planId, planId);
   if (!plan) return { error: "Plan not found.", status: 404 };
@@ -518,5 +605,8 @@ module.exports = {
   setCouponCampaignStatus,
   createRelease,
   updateCouponEligiblePlans,
-  approveEnterpriseDiscount
+  approveEnterpriseDiscount,
+  adminSetSubscriptionStatus,
+  adminChangeSubscriptionPlan,
+  getCustomerActivity
 };

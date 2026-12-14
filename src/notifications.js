@@ -1,6 +1,7 @@
 "use strict";
 
 const { generateId, nowIso } = require("./security");
+const { syncToGoogleSheets } = require("./sheetsSync");
 
 const TEMPLATES = {
   payment_succeeded: (ctx) => ({
@@ -70,4 +71,28 @@ function sendTransactionalEmail(db, { userId = null, toEmail, templateKey, conte
   return { id, templateKey, subject, status };
 }
 
-module.exports = { sendTransactionalEmail, TEMPLATES };
+function sendAdminAlert(db, { eventKey, subject, summary, metadata = {} }) {
+  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (!adminEmail) return null;
+
+  const id = generateId("eml");
+  const fullSubject = `[DemoniX Admin] ${subject}`;
+  const status = process.env.GOOGLE_SHEETS_WEBHOOK_URL || (process.env.SMTP_HOST && process.env.SMTP_USER) ? "queued" : "logged";
+
+  db.prepare(`
+    INSERT INTO email_notifications (id, user_id, to_email, template_key, subject, body_preview, status, created_at)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
+  `).run(id, adminEmail, `admin_${eventKey}`, fullSubject, String(summary || "").slice(0, 500), status, nowIso());
+
+  syncToGoogleSheets("admin_alert", {
+    adminEmail,
+    eventKey,
+    subject: fullSubject,
+    summary,
+    ...metadata
+  }).catch(() => {});
+
+  return { id, adminEmail, eventKey, subject: fullSubject };
+}
+
+module.exports = { sendTransactionalEmail, sendAdminAlert, TEMPLATES };

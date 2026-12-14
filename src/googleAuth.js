@@ -4,7 +4,7 @@ const { OAuth2Client } = require("google-auth-library");
 const { cleanString, generateId, generateToken, hashPassword, nowIso } = require("./security");
 const { recordAudit } = require("./db");
 const { createSession, sanitizeUser } = require("./auth");
-const { sendTransactionalEmail } = require("./notifications");
+const { sendAdminAlert, sendTransactionalEmail } = require("./notifications");
 const { syncToGoogleSheets } = require("./sheetsSync");
 
 function getGoogleClientId() {
@@ -107,6 +107,12 @@ async function authenticateWithGoogle(db, { credential, verifier = verifyGoogleI
         authProvider: "google",
         emailVerified: true
       }).catch(() => {});
+
+      sendAdminAlert(db, {
+        eventKey: "new_customer_registered",
+        subject: `New Google customer registered: ${email}`,
+        summary: `Customer ${name} (${email}) registered via Google Sign-In.`
+      });
     }
   } else {
     if (user.status !== "active") {

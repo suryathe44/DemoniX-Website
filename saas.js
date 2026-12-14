@@ -1244,6 +1244,16 @@
           tr.appendChild(el("td", {}, [statusPill(u.status)]));
           tr.appendChild(el("td", { text: u.email_verified ? "Yes" : "No" }));
           const tdAct = el("td");
+          const actBtn = el("button", { type: "button", class: "site-button site-button-outline site-button-sm", text: "Activity" });
+          actBtn.addEventListener("click", async () => {
+            const act = await api(`/api/admin/customers/${u.id}/activity`);
+            const box = document.getElementById("admin-activity-panel");
+            if (box) {
+              box.textContent = `Customer: ${act.user.email} | Orders: ${act.orders.length} | Subscriptions: ${act.subscriptions.length} | API Calls: ${act.apiCalls} | Recent Events: ${act.auditEvents.map((e) => e.action).slice(0, 5).join(", ") || "none"}`;
+              box.hidden = false;
+            }
+          });
+          tdAct.appendChild(actBtn);
           if (u.role !== "admin") {
             const nextStatus = u.status === "active" ? "suspended" : "active";
             const btn = el("button", {
@@ -1303,6 +1313,19 @@
           tr.appendChild(el("td", { text: s.billing_cycle }));
           tr.appendChild(el("td", {}, [statusPill(s.status)]));
           tr.appendChild(el("td", { text: s.current_period_end ? s.current_period_end.slice(0, 10) : "—" }));
+          const tdSubAct = el("td");
+          const nextSubSt = s.status === "active" ? "suspended" : "active";
+          const stBtn = el("button", {
+            type: "button",
+            class: "site-button site-button-outline site-button-sm",
+            text: s.status === "active" ? "Suspend" : "Activate"
+          });
+          stBtn.addEventListener("click", async () => {
+            await api(`/api/admin/subscriptions/${s.id}/status`, { method: "POST", body: JSON.stringify({ status: nextSubSt }) });
+            loadAdmin();
+          });
+          tdSubAct.appendChild(stBtn);
+          tr.appendChild(tdSubAct);
           subsBody.appendChild(tr);
         }
 

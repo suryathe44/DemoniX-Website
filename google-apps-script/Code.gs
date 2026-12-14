@@ -83,6 +83,29 @@ function doPost(e) {
             "— DemoniX Delivery"
         });
       }
+    } else if (body.eventType === "admin_alert") {
+      var alertSheet = getOrCreateSheet(ss, "Admin_Alerts", [
+        "Timestamp", "Event", "Admin Email", "Subject", "Summary"
+      ]);
+      alertSheet.appendRow([ts, d.eventKey || "", d.adminEmail || "", d.subject || "", d.summary || ""]);
+
+      if (d.adminEmail) {
+        MailApp.sendEmail({
+          to: d.adminEmail,
+          subject: d.subject || "[DemoniX Admin] Notification",
+          body: (d.summary || "") + "\n\nTimestamp: " + ts + "\nAdmin Console: https://demonix.site/admin"
+        });
+      }
+    } else if (body.eventType === "subscription_expired") {
+      if (d.email) {
+        MailApp.sendEmail({
+          to: d.email,
+          subject: "Your ArchonCoreX subscription has expired",
+          body: "Hi " + (d.name || "Customer") + ",\n\n" +
+            "Your ArchonCoreX (" + (d.planName || "") + ") subscription has expired.\n" +
+            "Renew anytime in your Customer Portal: " + portalUrl + "\n\n— DemoniX Billing"
+        });
+      }
     }
 
     return ContentService.createTextOutput(JSON.stringify({ ok: true }))
