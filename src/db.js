@@ -308,15 +308,21 @@ function seedDefaults(db) {
     insProv.run("paypal", "PayPal", paypalVerified, paypalMode, paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
     const upiEnabled = process.env.DIRECT_UPI_ID ? 1 : 0;
     insProv.run("direct_upi", "Direct UPI (QR + UTR)", upiEnabled, "live", upiEnabled, JSON.stringify(["INR"]), ts);
+    const dodoEnv = (process.env.DODO_ENVIRONMENT || "test_mode").toLowerCase();
+    const dodoMode = dodoEnv === "live_mode" || dodoEnv === "live" ? "live" : "test";
+    const dodoVerified = (process.env.DODO_ACCOUNT_VERIFIED === "true" || Boolean(process.env.DODO_PAYMENTS_API_KEY)) ? 1 : 0;
+    insProv.run("dodo", "Dodo Payments", dodoVerified, dodoMode, dodoVerified, JSON.stringify(["USD", "EUR", "GBP", "INR"]), ts);
   } else {
-    const hasPaypal = db.prepare("SELECT id FROM payment_providers WHERE id = 'paypal'").get();
+    const paypalMode = (process.env.PAYPAL_MODE || process.env.PAYPAL_ENVIRONMENT || "sandbox").toLowerCase() === "live" ? "live" : "test";
+    const hasPaypal = db.prepare("SELECT id, mode FROM payment_providers WHERE id = 'paypal'").get();
     if (!hasPaypal) {
       const paypalVerified = process.env.PAYPAL_ACCOUNT_VERIFIED === "true" ? 1 : 0;
-      const paypalMode = (process.env.PAYPAL_MODE || process.env.PAYPAL_ENVIRONMENT || "sandbox").toLowerCase() === "live" ? "live" : "test";
       db.prepare(`
         INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
         VALUES ('paypal', 'PayPal', ?, ?, ?, ?, ?)
       `).run(paypalVerified, paypalMode, paypalVerified, JSON.stringify(["USD", "EUR", "GBP"]), ts);
+    } else if (hasPaypal.mode !== paypalMode) {
+      db.prepare("UPDATE payment_providers SET mode = ?, updated_at = ? WHERE id = 'paypal'").run(paypalMode, ts);
     }
     const hasUpi = db.prepare("SELECT id FROM payment_providers WHERE id = 'direct_upi'").get();
     if (!hasUpi) {
@@ -325,6 +331,18 @@ function seedDefaults(db) {
         INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
         VALUES ('direct_upi', 'Direct UPI (QR + UTR)', ?, 'live', ?, ?, ?)
       `).run(upiEnabled, upiEnabled, JSON.stringify(["INR"]), ts);
+    }
+    const dodoEnv = (process.env.DODO_ENVIRONMENT || "test_mode").toLowerCase();
+    const dodoMode = dodoEnv === "live_mode" || dodoEnv === "live" ? "live" : "test";
+    const hasDodo = db.prepare("SELECT id, mode, is_enabled FROM payment_providers WHERE id = 'dodo'").get();
+    if (!hasDodo) {
+      const dodoVerified = (process.env.DODO_ACCOUNT_VERIFIED === "true" || Boolean(process.env.DODO_PAYMENTS_API_KEY)) ? 1 : 0;
+      db.prepare(`
+        INSERT INTO payment_providers (id, name, is_enabled, mode, account_verified, supported_currencies_json, updated_at)
+        VALUES ('dodo', 'Dodo Payments', ?, ?, ?, ?, ?)
+      `).run(dodoVerified, dodoMode, dodoVerified, JSON.stringify(["USD", "EUR", "GBP", "INR"]), ts);
+    } else if (hasDodo.mode !== dodoMode) {
+      db.prepare("UPDATE payment_providers SET mode = ?, updated_at = ? WHERE id = 'dodo'").run(dodoMode, ts);
     }
   }
 

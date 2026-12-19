@@ -932,6 +932,9 @@
         showAlert("portal-alert", err.message, "error");
       }
       window.history.replaceState({}, "", "/portal");
+    } else if (params.get("dodo_return") === "1") {
+      showAlert("portal-alert", "Dodo Payments checkout completed. Subscription activates automatically once the verified webhook confirms payment.", "info");
+      window.history.replaceState({}, "", "/portal");
     }
 
     const regDepForm = document.getElementById("form-register-deployment");
@@ -1148,10 +1151,10 @@
           plansList.appendChild(row);
         }
 
-        // Providers (show PayPal only on screen for now)
+        // Providers (show PayPal and Dodo Payments on screen)
         const provBody = document.getElementById("admin-providers-tbody");
         provBody.textContent = "";
-        for (const pr of (data.paymentProviders || []).filter((p) => p.id === "paypal")) {
+        for (const pr of (data.paymentProviders || []).filter((p) => p.id === "paypal" || p.id === "dodo")) {
           const tr = el("tr");
           tr.appendChild(el("td", { text: pr.name }));
           tr.appendChild(el("td", { text: pr.is_enabled ? "Enabled" : "Disabled" }));

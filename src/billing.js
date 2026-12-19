@@ -5,6 +5,7 @@ const { recordAudit } = require("./db");
 const { RazorpayAdapter } = require("./payments/razorpayAdapter");
 const { StripeAdapter } = require("./payments/stripeAdapter");
 const { PayPalAdapter } = require("./payments/paypalAdapter");
+const { DodoAdapter } = require("./payments/dodoAdapter");
 const { DirectUpiAdapter } = require("./payments/directUpiAdapter");
 const { selectPaymentProvider } = require("./payments/router");
 const { getBusinessInfo } = require("./invoices");
@@ -16,6 +17,7 @@ const defaultAdapters = {
   razorpay: new RazorpayAdapter(),
   stripe: new StripeAdapter(),
   paypal: new PayPalAdapter(),
+  dodo: new DodoAdapter(),
   direct_upi: new DirectUpiAdapter()
 };
 
@@ -304,14 +306,17 @@ async function createCheckoutOrder(
   let gatewayOrder;
   try {
     const cleanBase = baseUrl ? String(baseUrl).replace(/\/+$/, "") : "";
+    const returnFlag = route.provider === "dodo" ? "dodo_return=1" : "paypal_return=1";
     gatewayOrder = await adapter.createOrder({
       orderId,
+      planSlug: plan.slug,
       planName: plan.name,
       billingCycle: cycle,
       amountMinor: pricing.totalMinor,
       currency: curCode,
       customerEmail: user.email,
-      successUrl: cleanBase ? `${cleanBase}/portal?paypal_return=1&order_id=${encodeURIComponent(orderId)}` : undefined,
+      customerName: user.name || "",
+      successUrl: cleanBase ? `${cleanBase}/portal?${returnFlag}&order_id=${encodeURIComponent(orderId)}` : undefined,
       cancelUrl: cleanBase ? `${cleanBase}/pricing?checkout=cancelled` : undefined,
       notes: { internal_order_id: orderId, user_id: user.id, plan: plan.slug }
     });
@@ -790,6 +795,18 @@ async function processWebhookEvent(db, provider, rawBody, headers, adapters = de
     }
     eventType = parsed.event_type || "unknown";
     providerEventId = String(parsed.id || headers["paypal-transmission-id"] || payloadHash);
+  } else if (provider === "dodo") {
+    const valid = await adapters.dodo.verifyWebhook(rawBody, headers);
+    if (!valid) {
+      return { status: 400, error: "Invalid Dodo Payments webhook signature." };
+    }
+    try {
+      parsed = JSON.parse(rawBody || "{}");
+    } catch {
+      return { status: 400, error: "Invalid JSON payload." };
+    }
+    eventType = parsed.type || "unknown";
+    providerEventId = String(headers["webhook-id"] || parsed.event_id || payloadHash);
   } else {
     return { status: 400, error: "Unknown payment provider." };
   }
@@ -910,6 +927,47 @@ async function processWebhookEvent(db, provider, rawBody, headers, adapters = de
           const prev = sub.status;
           db.prepare("UPDATE subscriptions SET status = 'cancelled', auto_renew = 0, updated_at = ? WHERE id = ?").run(nowIso(), sub.id);
           recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: "cancelled", reason: eventType, providerEventId });
+          const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
+          syncEntitlement(db, db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id), plan);
+        }
+      }
+    } else if (provider === "dodo") {
+      const data = parsed.data || {};
+      const meta = data.metadata || {};
+      const dodoOrderId = data.checkout_session_id || null;
+
+      if (eventType === "payment.succeeded") {
+        outcome = activateSubscriptionFromVerifiedPayment(db, {
+          internalOrderId: meta.order_id || null,
+          providerOrderId: dodoOrderId,
+          providerPaymentId: data.payment_id || data.id || dodoOrderId,
+          eventType,
+          providerEventId,
+          verifiedViaWebhook: true
+        });
+      } else if (eventType === "payment.failed") {
+        outcome = handleFailedPayment(db, {
+          internalOrderId: meta.order_id || null,
+          providerOrderId: dodoOrderId,
+          providerPaymentId: data.payment_id || data.id || "",
+          reason: data.error_message || data.error_code || "Dodo payment failed",
+          eventType,
+          providerEventId
+        });
+      } else if (eventType === "refund.succeeded") {
+        outcome = handleRefundConfirmed(db, {
+          providerPaymentId: data.payment_id || "",
+          providerRefundId: data.refund_id || data.id || "",
+          eventType,
+          providerEventId
+        });
+      } else if ((eventType === "subscription.cancelled" || eventType === "subscription.expired") && data.subscription_id) {
+        const sub = db.prepare("SELECT * FROM subscriptions WHERE gateway_subscription_id = ?").get(data.subscription_id);
+        if (sub) {
+          const nextState = eventType === "subscription.expired" ? "expired" : "cancelled";
+          const prev = sub.status;
+          db.prepare("UPDATE subscriptions SET status = ?, auto_renew = 0, updated_at = ? WHERE id = ?").run(nextState, nowIso(), sub.id);
+          recordSubscriptionEvent(db, { subscriptionId: sub.id, fromState: prev, toState: nextState, reason: eventType, providerEventId });
           const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(sub.plan_id);
           syncEntitlement(db, db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(sub.id), plan);
         }

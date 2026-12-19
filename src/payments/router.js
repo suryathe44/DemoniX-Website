@@ -10,10 +10,11 @@ function selectPaymentProvider(db, { currency = "INR", country = "IN", requested
   const razorpay = db.prepare("SELECT * FROM payment_providers WHERE id = 'razorpay'").get();
   const stripe = db.prepare("SELECT * FROM payment_providers WHERE id = 'stripe'").get();
   const paypal = db.prepare("SELECT * FROM payment_providers WHERE id = 'paypal'").get();
+  const dodo = db.prepare("SELECT * FROM payment_providers WHERE id = 'dodo'").get();
 
   function isEligible(providerRow, curField) {
     if (!providerRow || !providerRow.is_enabled) return false;
-    if ((providerRow.id === "stripe" || providerRow.id === "paypal") && !providerRow.account_verified) return false;
+    if ((providerRow.id === "stripe" || providerRow.id === "paypal" || providerRow.id === "dodo") && !providerRow.account_verified) return false;
     if (curField && !curRow[curField]) return false;
     const supported = JSON.parse(providerRow.supported_currencies_json || "[]");
     return supported.includes(curCode);
@@ -44,6 +45,15 @@ function selectPaymentProvider(db, { currency = "INR", country = "IN", requested
         };
       }
       return { provider: "paypal", currency: curRow };
+    }
+    if (reqId === "dodo") {
+      if (!isEligible(dodo, null)) {
+        return {
+          error: `Dodo Payments is not available for ${curCode} or requires verified merchant eligibility.`,
+          status: 400
+        };
+      }
+      return { provider: "dodo", currency: curRow };
     }
     if (reqId === "direct_upi") {
       if (curCode !== "INR" || !process.env.DIRECT_UPI_ID) {

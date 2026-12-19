@@ -590,6 +590,13 @@ function createApp(options = {}) {
           return;
         }
 
+        if (pathname === "/api/webhooks/dodo" && request.method === "POST") {
+          const rawBody = await readRawBody(request);
+          const result = await processWebhookEvent(db, "dodo", rawBody, request.headers, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
         // MFA routes
         if (pathname === "/api/auth/mfa/setup" && request.method === "POST") {
           const session = requireAuth(request, response);
