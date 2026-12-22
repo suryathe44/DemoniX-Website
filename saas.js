@@ -124,6 +124,13 @@
       window.location.href = `/pricing?plan=${encodeURIComponent(plan.slug)}&cycle=${billingCycle}`;
       return;
     }
+    const consentBox = document.getElementById("checkout-consent");
+    if (consentBox && !consentBox.checked) {
+      showAlert("pricing-alert", "Please acknowledge the Terms of Service and Refund Policy before continuing to checkout.", "error");
+      consentBox.focus();
+      consentBox.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
     try {
       const me = await api("/api/auth/me");
       if (!me.user) {
