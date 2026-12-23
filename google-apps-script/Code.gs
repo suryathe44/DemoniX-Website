@@ -25,13 +25,22 @@ function doPost(e) {
       custSheet.appendRow([ts, d.userId || "", d.name || "", d.email || "", d.authProvider || "local", String(Boolean(d.emailVerified))]);
 
       if (d.email) {
+        var welcomeText = "Hi " + (d.name || "there") + ",\n\n" +
+          "Your DemoniX account is ready.\n" +
+          "Access your Customer Portal (API keys, billing, deployments): " + portalUrl + "\n\n" +
+          "— DemoniX Team";
         MailApp.sendEmail({
           to: d.email,
+          name: "DemoniX",
+          replyTo: "demonix.site@gmail.com",
           subject: "Welcome to DemoniX & ArchonCoreX",
-          body: "Hi " + (d.name || "there") + ",\n\n" +
-            "Your DemoniX account is ready.\n" +
-            "Access your Customer Portal (API keys, billing, deployments): " + portalUrl + "\n\n" +
-            "— DemoniX Team"
+          body: welcomeText,
+          htmlBody: "<div style='font-family:Arial,sans-serif;line-height:1.6;color:#111;'>" +
+            "<p>Hi " + escapeHtml(d.name || "there") + ",</p>" +
+            "<p>Your <strong>DemoniX</strong> account for <strong>ArchonCoreX</strong> is ready.</p>" +
+            "<p><a href='" + escapeHtml(portalUrl) + "' style='display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;'>Open Customer Portal</a></p>" +
+            "<p style='color:#555;font-size:13px;'>Need help? Reply to this email or contact demonix.site@gmail.com</p>" +
+            "<p>— DemoniX Team</p></div>"
         });
       }
     } else if (body.eventType === "payment_receipt_invoice") {
@@ -46,20 +55,33 @@ function doPost(e) {
       ]);
 
       if (d.email) {
+        var receiptText = "Hi " + (d.name || "Customer") + ",\n\n" +
+          "Thank you! Your ArchonCoreX subscription is now active.\n\n" +
+          "Reference: " + (d.invoiceNumber || "") + "\n" +
+          "Plan: " + (d.planName || "") + " (" + (d.billingCycle || "") + ")\n" +
+          "Delivery Model: " + (d.deliveryModel || "hosted_saas") + "\n" +
+          "Amount: " + (d.amountDisplay || "") + "\n" +
+          "Valid Until: " + (d.periodEnd || "") + "\n\n" +
+          "Open your Customer Portal: " + portalUrl + "\n\n— DemoniX Team";
         MailApp.sendEmail({
           to: d.email,
-          subject: "DemoniX Payment Receipt & Invoice " + (d.invoiceNumber || ""),
-          body: "Hi " + (d.name || "Customer") + ",\n\n" +
-            "Thank you! Your payment has been verified.\n\n" +
-            "Invoice Number: " + (d.invoiceNumber || "") + "\n" +
-            "Plan: " + (d.planName || "") + " (" + (d.billingCycle || "") + ")\n" +
-            "Delivery Model: " + (d.deliveryModel || "hosted_saas") + "\n" +
-            "Amount Paid: " + (d.amountDisplay || "") + "\n" +
-            "Provider: " + (d.provider || "") + "\n" +
-            "Payment Reference: " + (d.providerPaymentId || "") + "\n" +
-            "Valid Until: " + (d.periodEnd || "") + "\n\n" +
-            "Download your PDF invoice, API keys, and setup guide in your portal:\n" + portalUrl + "\n\n" +
-            "— DemoniX Billing"
+          name: "DemoniX",
+          replyTo: "demonix.site@gmail.com",
+          subject: "Your ArchonCoreX " + (d.planName || "Plan") + " is Active (" + (d.invoiceNumber || "") + ")",
+          body: receiptText,
+          htmlBody: "<div style='font-family:Arial,sans-serif;line-height:1.6;color:#111;max-width:560px;'>" +
+            "<p>Hi " + escapeHtml(d.name || "Customer") + ",</p>" +
+            "<p>Thank you! Your <strong>ArchonCoreX " + escapeHtml(d.planName || "") + "</strong> subscription is now active.</p>" +
+            "<table style='border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;'>" +
+            "<tr><td style='padding:6px 0;color:#555;'>Reference</td><td style='padding:6px 0;'><strong>" + escapeHtml(d.invoiceNumber || "") + "</strong></td></tr>" +
+            "<tr><td style='padding:6px 0;color:#555;'>Plan</td><td style='padding:6px 0;'>" + escapeHtml((d.planName || "") + " (" + (d.billingCycle || "") + ")") + "</td></tr>" +
+            "<tr><td style='padding:6px 0;color:#555;'>Delivery</td><td style='padding:6px 0;'>" + escapeHtml(d.deliveryModel || "hosted_saas") + "</td></tr>" +
+            "<tr><td style='padding:6px 0;color:#555;'>Amount</td><td style='padding:6px 0;'>" + escapeHtml(d.amountDisplay || "") + "</td></tr>" +
+            "<tr><td style='padding:6px 0;color:#555;'>Valid Until</td><td style='padding:6px 0;'>" + escapeHtml(d.periodEnd || "") + "</td></tr>" +
+            "</table>" +
+            "<p><a href='" + escapeHtml(portalUrl) + "' style='display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;'>Open Customer Portal</a></p>" +
+            "<p style='color:#555;font-size:13px;'>Questions? Reply to this email or write to demonix.site@gmail.com</p>" +
+            "<p>— DemoniX Team</p></div>"
         });
       }
     } else if (body.eventType === "delivery_provisioned") {
@@ -75,12 +97,16 @@ function doPost(e) {
       if (d.email && d.licenseKeyId) {
         MailApp.sendEmail({
           to: d.email,
-          subject: "Your ArchonCoreX Enterprise Licence (" + d.licenseKeyId + ") & Package",
-          body: "Hi,\n\n" +
-            "Your ArchonCoreX " + (d.deliveryModel || "") + " workspace and signed licence (" + d.licenseKeyId + ") are ready.\n" +
-            "Log in to your Customer Portal to download your Docker deployment package and .lic file:\n" +
-            portalUrl + "\n\n" +
-            "— DemoniX Delivery"
+          name: "DemoniX",
+          replyTo: "demonix.site@gmail.com",
+          subject: "Your ArchonCoreX Self-Hosted Licence (" + d.licenseKeyId + ")",
+          body: "Hi,\n\nYour ArchonCoreX " + (d.deliveryModel || "") + " workspace and signed licence (" + d.licenseKeyId + ") are ready.\n" +
+            "Open your Customer Portal to download your Docker deployment package: " + portalUrl + "\n\n— DemoniX Team",
+          htmlBody: "<div style='font-family:Arial,sans-serif;line-height:1.6;color:#111;'>" +
+            "<p>Hi,</p>" +
+            "<p>Your ArchonCoreX <strong>" + escapeHtml(d.deliveryModel || "") + "</strong> workspace and signed licence (<code>" + escapeHtml(d.licenseKeyId) + "</code>) are ready.</p>" +
+            "<p><a href='" + escapeHtml(portalUrl) + "' style='display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;'>Download Package in Portal</a></p>" +
+            "<p>— DemoniX Team</p></div>"
         });
       }
     } else if (body.eventType === "admin_alert") {
@@ -92,6 +118,7 @@ function doPost(e) {
       if (d.adminEmail) {
         MailApp.sendEmail({
           to: d.adminEmail,
+          name: "DemoniX Alerts",
           subject: d.subject || "[DemoniX Admin] Notification",
           body: (d.summary || "") + "\n\nTimestamp: " + ts + "\nAdmin Console: https://demonix.site/admin"
         });
@@ -100,10 +127,12 @@ function doPost(e) {
       if (d.email) {
         MailApp.sendEmail({
           to: d.email,
-          subject: "Your ArchonCoreX subscription has expired",
+          name: "DemoniX",
+          replyTo: "demonix.site@gmail.com",
+          subject: "Your ArchonCoreX subscription has ended",
           body: "Hi " + (d.name || "Customer") + ",\n\n" +
             "Your ArchonCoreX (" + (d.planName || "") + ") subscription has expired.\n" +
-            "Renew anytime in your Customer Portal: " + portalUrl + "\n\n— DemoniX Billing"
+            "Renew anytime in your Customer Portal: " + portalUrl + "\n\n— DemoniX Team"
         });
       }
     }
@@ -114,6 +143,15 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function getOrCreateSheet(ss, name, headers) {
