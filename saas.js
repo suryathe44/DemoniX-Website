@@ -982,6 +982,22 @@
       });
     }
 
+    const qsTestBtn = document.getElementById("btn-quickstart-test");
+    if (qsTestBtn) {
+      qsTestBtn.addEventListener("click", async () => {
+        const statusEl = document.getElementById("quickstart-status");
+        if (statusEl) statusEl.textContent = "Checking ArchonCoreX gateway...";
+        try {
+          const keyInput = document.getElementById("telemetry-key");
+          const headers = keyInput && keyInput.value ? { "X-Archon-Key": keyInput.value } : {};
+          const res = await api("/api/archon/telemetry", { headers });
+          if (statusEl) statusEl.textContent = res.connected ? "Connected to ArchonCoreX Gateway." : "Gateway not yet linked.";
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `Gateway status: ${err.message}`;
+        }
+      });
+    }
+
     const invForm = document.getElementById("form-invite-member");
     if (invForm) {
       invForm.addEventListener("submit", async (e) => {
