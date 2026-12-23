@@ -1174,10 +1174,10 @@
           plansList.appendChild(row);
         }
 
-        // Providers (show PayPal and Dodo Payments on screen)
+        // Providers (show Dodo Payments only on screen)
         const provBody = document.getElementById("admin-providers-tbody");
         provBody.textContent = "";
-        for (const pr of (data.paymentProviders || []).filter((p) => p.id === "paypal" || p.id === "dodo")) {
+        for (const pr of (data.paymentProviders || []).filter((p) => p.id === "dodo")) {
           const tr = el("tr");
           tr.appendChild(el("td", { text: pr.name }));
           tr.appendChild(el("td", { text: pr.is_enabled ? "Enabled" : "Disabled" }));

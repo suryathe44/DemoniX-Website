@@ -78,7 +78,6 @@
               <label for="pricing-provider">Payment Method</label>
               <select id="pricing-provider">
                 <option value="dodo" selected>Dodo Payments (Cards / Global)</option>
-                <option value="paypal">PayPal</option>
               </select>
             </div>
             <div class="saas-field">
@@ -114,7 +113,7 @@
             <h3>Server Order Created (Awaiting Verified Payment)</h3>
             <p id="checkout-summary"></p>
             <div class="alert-box">
-              <strong>PayPal gateway not yet configured:</strong> Set <code>PAYPAL_CLIENT_ID</code>, <code>PAYPAL_CLIENT_SECRET</code>, and <code>PAYPAL_WEBHOOK_ID</code> in Render Environment Variables to launch PayPal checkout. Subscription remains <code>pending_payment</code> until a verified PayPal capture or signed webhook (<code>POST /api/webhooks/paypal</code>) is received.
+              <strong>Dodo Payments gateway not yet configured:</strong> Set <code>DODO_PAYMENTS_API_KEY</code>, <code>DODO_WEBHOOK_SECRET</code>, and product IDs in Render Environment Variables to launch Dodo checkout. Subscription remains <code>pending_payment</code> until a verified signed webhook (<code>POST /api/webhooks/dodo</code>) is received.
             </div>
             <div class="saas-cta-row">
               <a class="site-button site-button-outline" href="/portal">View Pending Order in Portal</a>
