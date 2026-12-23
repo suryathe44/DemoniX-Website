@@ -936,15 +936,19 @@ async function processWebhookEvent(db, provider, rawBody, headers, adapters = de
       const meta = data.metadata || {};
       const dodoOrderId = data.checkout_session_id || null;
 
-      if (eventType === "payment.succeeded") {
+      if (eventType === "payment.succeeded" || eventType === "subscription.active" || eventType === "subscription.renewed") {
         outcome = activateSubscriptionFromVerifiedPayment(db, {
           internalOrderId: meta.order_id || null,
           providerOrderId: dodoOrderId,
-          providerPaymentId: data.payment_id || data.id || dodoOrderId,
+          providerPaymentId: data.payment_id || data.subscription_id || data.id || dodoOrderId,
           eventType,
           providerEventId,
           verifiedViaWebhook: true
         });
+        if (outcome && outcome.subscription && data.subscription_id) {
+          db.prepare("UPDATE subscriptions SET gateway_subscription_id = ?, updated_at = ? WHERE id = ?")
+            .run(String(data.subscription_id), nowIso(), outcome.subscription.id);
+        }
       } else if (eventType === "payment.failed") {
         outcome = handleFailedPayment(db, {
           internalOrderId: meta.order_id || null,

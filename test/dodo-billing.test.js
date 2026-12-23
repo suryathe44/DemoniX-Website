@@ -102,6 +102,7 @@ test("Dodo Billing: checkout, Standard Webhooks signature verification, duplicat
       type: "payment.succeeded",
       data: {
         payment_id: "pay_dodo_1001",
+        subscription_id: "sub_dodo_1001",
         checkout_session_id: chkJson.checkout.providerOrderId,
         metadata: { order_id: chkJson.checkout.orderId }
       }
