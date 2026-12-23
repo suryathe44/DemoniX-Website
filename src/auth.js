@@ -450,7 +450,8 @@ function getCustomerDashboard(db, user) {
     apiKeys,
     supportRequests,
     subscriptionEvents,
-    activeSessions
+    activeSessions,
+    archonGatewayUrl: (process.env.ARCHON_API_BASE_URL || "https://archoncorex.onrender.com").trim().replace(/\/+$/, "")
   };
 }
 

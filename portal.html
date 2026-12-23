@@ -169,15 +169,19 @@
                 </div>
                 <div>
                   <strong>2. Connect Your Agent / Docker</strong>
+                  <p class="text-xs text-subtle">Gateway URL: <code id="quickstart-gateway-url">https://archoncorex.onrender.com</code></p>
                   <pre class="code-snippet text-xs"><code># Self-Hosted Docker
 docker compose up -d
 # Or Python SDK / REST
 POST /v1/tool/execute (X-API-Key: arch_agt_...)</code></pre>
                 </div>
                 <div>
-                  <strong>3. Verify Live Gateway</strong>
-                  <p class="text-sm text-subtle">Test your ArchonCoreX endpoint connectivity:</p>
-                  <button class="site-button site-button-outline site-button-sm mt-1" id="btn-quickstart-test" type="button">Check ArchonCoreX Connection</button>
+                  <strong>3. Open SOC &amp; Verify</strong>
+                  <p class="text-sm text-subtle">Launch your live ArchonCoreX SOC Dashboard or test gateway connectivity:</p>
+                  <div class="saas-cta-row mt-1">
+                    <a class="site-button site-button-accent site-button-sm" id="btn-open-soc-dashboard" href="https://archoncorex.onrender.com" target="_blank" rel="noopener noreferrer">Open SOC Dashboard ↗</a>
+                    <button class="site-button site-button-outline site-button-sm" id="btn-quickstart-test" type="button">Check Connection</button>
+                  </div>
                   <p class="text-xs mt-1" id="quickstart-status"></p>
                 </div>
               </div>

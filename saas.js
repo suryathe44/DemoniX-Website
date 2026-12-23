@@ -463,6 +463,11 @@
         document.getElementById("prof-tax").value = dash.user.tax_id || "";
 
         const sub = dash.subscription;
+        const gwUrl = dash.archonGatewayUrl || "https://archoncorex.onrender.com";
+        const gwEl = document.getElementById("quickstart-gateway-url");
+        if (gwEl) gwEl.textContent = gwUrl;
+        const socBtn = document.getElementById("btn-open-soc-dashboard");
+        if (socBtn) socBtn.href = gwUrl;
         if (!sub || sub.status === "pending") {
           const pendingDodo = (dash.transactions || []).find((t) => t.provider === "dodo" && t.status === "created");
           if (pendingDodo && !window.__dodoAutoVerifiedOnce) {
