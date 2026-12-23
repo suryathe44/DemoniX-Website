@@ -486,6 +486,32 @@
           document.getElementById("dash-plan-status").textContent =
             `Status: ${sub.status} · Provider: ${String(sub.gateway || "").toUpperCase()}` +
             (sub.current_period_end ? ` · Ends ${sub.current_period_end.slice(0, 10)}` : "");
+          if (sub.status === "pending" && String(sub.gateway || "").toLowerCase() === "dodo") {
+            const verifyBtn = el("button", {
+              type: "button",
+              class: "site-button site-button-accent site-button-sm mt-1",
+              text: "Verify Dodo Payment"
+            });
+            verifyBtn.addEventListener("click", async () => {
+              try {
+                const pendingDodo = (dash.transactions || []).find((t) => t.provider === "dodo");
+                const v = await api("/api/billing/dodo/verify", {
+                  method: "POST",
+                  body: JSON.stringify({ orderId: pendingDodo ? pendingDodo.order_id : "" })
+                });
+                if (v && v.activated) {
+                  showAlert("portal-alert", "Dodo payment verified! Subscription is now active.", "success");
+                  loadDashboard();
+                } else {
+                  showAlert("portal-alert", `Dodo status is currently: ${(v && v.paymentStatus) || "pending"}. Please complete payment on Dodo or wait a moment.`, "info");
+                }
+              } catch (err) {
+                showAlert("portal-alert", err.message, "error");
+              }
+            });
+            document.getElementById("dash-plan-status").appendChild(document.createElement("br"));
+            document.getElementById("dash-plan-status").appendChild(verifyBtn);
+          }
           cancelSubBtn.hidden = sub.status !== "active";
           cancelSubBtn.onclick = async () => {
             try {
