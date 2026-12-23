@@ -1,0 +1,7 @@
+demonix.site, www.demonix.site {
+    reverse_proxy demonix-web:5175
+}
+
+api.demonix.site {
+    reverse_proxy archoncorex:8000
+}

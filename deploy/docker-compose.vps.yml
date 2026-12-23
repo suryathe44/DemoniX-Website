@@ -1,0 +1,41 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: demonix-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - demonix-web
+      - archoncorex
+
+  demonix-web:
+    build:
+      context: /opt/demonix/DemoniX-Website
+    container_name: demonix-web
+    restart: unless-stopped
+    env_file:
+      - /opt/demonix/demonix.env
+    volumes:
+      - demonix_data:/app/data
+
+  archoncorex:
+    build:
+      context: /opt/demonix/ArchonCoreX
+    container_name: archoncorex-api
+    restart: unless-stopped
+    env_file:
+      - /opt/demonix/archon.env
+    volumes:
+      - archon_data:/app/data
+
+volumes:
+  caddy_data:
+  caddy_config:
+  demonix_data:
+  archon_data:
