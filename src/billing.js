@@ -1308,10 +1308,69 @@ function adminVerifyDirectUpi(db, adminUser, orderId, { action = "approve" }, ip
   return res;
 }
 
+async function verifyDodoCheckout(db, user, { orderId = "" } = {}, ipAddress = "", adapters = defaultAdapters) {
+  const cleanOrderId = cleanString(orderId, 80);
+  const order = cleanOrderId
+    ? db.prepare("SELECT * FROM orders WHERE id = ? AND user_id = ? AND provider = 'dodo'").get(cleanOrderId, user.id)
+    : db.prepare("SELECT * FROM orders WHERE user_id = ? AND provider = 'dodo' AND status = 'pending' ORDER BY created_at DESC LIMIT 1").get(user.id);
+  if (!order) {
+    return { error: "Dodo order not found.", status: 404 };
+  }
+  if (order.status === "paid") {
+    return { status: 200, activated: true, alreadyActive: true };
+  }
+
+  let session;
+  try {
+    session = await adapters.dodo.getCheckoutSession(order.provider_order_id);
+  } catch (err) {
+    return { error: `Dodo verification failed: ${err.message}`, status: 502 };
+  }
+
+  let isVerifiedPaid = session && session.payment_status === "succeeded";
+  const dodoSubId = session && session.subscription_id ? String(session.subscription_id) : "";
+  if (!isVerifiedPaid && dodoSubId) {
+    try {
+      const subDetails = await adapters.dodo.getSubscription(dodoSubId);
+      if (subDetails && (subDetails.status === "active" || subDetails.status === "trialing")) {
+        isVerifiedPaid = true;
+      }
+    } catch {
+      // Fall through if subscription lookup fails
+    }
+  }
+
+  if (!isVerifiedPaid) {
+    return {
+      status: 202,
+      activated: false,
+      paymentStatus: (session && session.payment_status) || "pending"
+    };
+  }
+
+  const res = activateSubscriptionFromVerifiedPayment(
+    db,
+    {
+      internalOrderId: order.id,
+      providerOrderId: order.provider_order_id,
+      providerPaymentId: (session && (session.payment_id || session.subscription_id)) || order.provider_order_id,
+      eventType: "dodo.checkout_verified",
+      verifiedViaWebhook: false
+    },
+    ipAddress
+  );
+  if (res && res.subscription && dodoSubId) {
+    db.prepare("UPDATE subscriptions SET gateway_subscription_id = ?, updated_at = ? WHERE id = ?")
+      .run(dodoSubId, nowIso(), res.subscription.id);
+  }
+  return res;
+}
+
 module.exports = {
   calculatePlanPrice,
   createCheckoutOrder,
   capturePayPalOrder,
+  verifyDodoCheckout,
   submitDirectUpiUtr,
   adminVerifyDirectUpi,
   activateSubscriptionFromVerifiedPayment,

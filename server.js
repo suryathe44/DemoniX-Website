@@ -54,7 +54,8 @@ const {
   processWebhookEvent,
   processAdminRefund,
   requestRefund,
-  submitDirectUpiUtr
+  submitDirectUpiUtr,
+  verifyDodoCheckout
 } = require("./src/billing");
 const {
   adminChangeSubscriptionPlan,
@@ -559,6 +560,15 @@ function createApp(options = {}) {
           if (!session) return;
           const { data } = await readJsonBody(request);
           const result = await capturePayPalOrder(db, session.user, data, ip, adapters);
+          sendJson(response, result.status, result.error ? { error: result.error } : result);
+          return;
+        }
+
+        if (pathname === "/api/billing/dodo/verify" && request.method === "POST") {
+          const session = requireAuth(request, response);
+          if (!session) return;
+          const { data } = await readJsonBody(request);
+          const result = await verifyDodoCheckout(db, session.user, data, ip, adapters);
           sendJson(response, result.status, result.error ? { error: result.error } : result);
           return;
         }

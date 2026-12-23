@@ -463,6 +463,22 @@
         document.getElementById("prof-tax").value = dash.user.tax_id || "";
 
         const sub = dash.subscription;
+        if (!sub || sub.status === "pending") {
+          const pendingDodo = (dash.transactions || []).find((t) => t.provider === "dodo" && t.status === "created");
+          if (pendingDodo && !window.__dodoAutoVerifiedOnce) {
+            window.__dodoAutoVerifiedOnce = true;
+            try {
+              const v = await api("/api/billing/dodo/verify", {
+                method: "POST",
+                body: JSON.stringify({ orderId: pendingDodo.order_id })
+              });
+              if (v && v.activated) {
+                showAlert("portal-alert", "Dodo payment verified! Your subscription is now active.", "success");
+                return loadDashboard();
+              }
+            } catch {}
+          }
+        }
         activeSubId = sub ? sub.id : null;
         const cancelSubBtn = document.getElementById("btn-cancel-sub");
         if (sub) {
@@ -940,7 +956,19 @@
       }
       window.history.replaceState({}, "", "/portal");
     } else if (params.get("dodo_return") === "1") {
-      showAlert("portal-alert", "Dodo Payments checkout completed. Subscription activates automatically once the verified webhook confirms payment.", "info");
+      try {
+        const res = await api("/api/billing/dodo/verify", {
+          method: "POST",
+          body: JSON.stringify({ orderId: params.get("order_id") || "" })
+        });
+        if (res && res.activated) {
+          showAlert("portal-alert", "Dodo payment verified and subscription activated!", "success");
+        } else {
+          showAlert("portal-alert", "Dodo checkout submitted. Waiting for payment confirmation from Dodo.", "info");
+        }
+      } catch (err) {
+        showAlert("portal-alert", err.message, "info");
+      }
       window.history.replaceState({}, "", "/portal");
     }
 

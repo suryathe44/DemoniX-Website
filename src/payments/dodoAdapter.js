@@ -138,6 +138,44 @@ class DodoAdapter {
     };
   }
 
+  async getCheckoutSession(sessionId) {
+    if (this.sdkClient && this.sdkClient.getCheckoutSession) {
+      return this.sdkClient.getCheckoutSession(sessionId);
+    }
+    const cfg = getConfig();
+    if (!cfg.apiKey) {
+      throw new Error("Dodo Payments API key is not configured.");
+    }
+    const res = await fetch(`${cfg.baseUrl}/checkouts/${encodeURIComponent(sessionId)}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.apiKey}` }
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Dodo checkout lookup failed: ${res.status} ${errText.slice(0, 200)}`);
+    }
+    return res.json();
+  }
+
+  async getSubscription(subscriptionId) {
+    if (this.sdkClient && this.sdkClient.getSubscription) {
+      return this.sdkClient.getSubscription(subscriptionId);
+    }
+    const cfg = getConfig();
+    if (!cfg.apiKey) {
+      throw new Error("Dodo Payments API key is not configured.");
+    }
+    const res = await fetch(`${cfg.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.apiKey}` }
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Dodo subscription lookup failed: ${res.status} ${errText.slice(0, 200)}`);
+    }
+    return res.json();
+  }
+
   verifyWebhook(rawBody, headers) {
     if (this.sdkClient && this.sdkClient.verifyWebhook) {
       return this.sdkClient.verifyWebhook(rawBody, headers);
