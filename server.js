@@ -184,13 +184,13 @@ function createApp(options = {}) {
         "Content-Security-Policy",
         [
           "default-src 'self'",
-          "script-src 'self' https://checkout.razorpay.com",
-          "style-src 'self' 'unsafe-inline'",
-          "img-src 'self' data: https://*.razorpay.com",
-          "connect-src 'self' https://lumberjack.razorpay.com https://api.razorpay.com",
+          "script-src 'self' https://checkout.razorpay.com https://cdn-reach.hostinger.com",
+          "style-src 'self' 'unsafe-inline' https://cdn-reach.hostinger.com",
+          "img-src 'self' data: https://*.razorpay.com https://*.hostinger.com",
+          "connect-src 'self' https://lumberjack.razorpay.com https://api.razorpay.com https://*.hostinger.com",
           "object-src 'none'",
           "base-uri 'self'",
-          "frame-src https://api.razorpay.com https://checkout.razorpay.com",
+          "frame-src https://api.razorpay.com https://checkout.razorpay.com https://*.hostinger.com",
           "frame-ancestors 'none'",
           "form-action 'self'"
         ].join("; ")
