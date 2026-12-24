@@ -57,6 +57,23 @@
 
       <section class="saas-section saas-section-compact">
         <div class="container">
+          <div class="glass-panel mb-2" aria-label="Architecture security guarantees">
+            <p class="eyebrow mb-1">BEFORE YOU RUN IT NEAR A LIVE WORKFLOW</p>
+            <ul class="saas-list">
+              <li>
+                <strong>What if an agent steals the Admin API key—can it rewrite its own policy?</strong>
+                No. Policy updates require an offline Ed25519 signature from your own hardware key and a monotonic version bump—even a stolen Admin API key fails closed (<code>403</code>).
+              </li>
+              <li>
+                <strong>Where does the policy live—your hardware, or our cloud?</strong>
+                Your hardware. In Self-Hosted Docker mode, policies, Biba taint state, and human approvals live in your local SQLite WAL database.
+              </li>
+              <li>
+                <strong>Is it self-hostable end to end, or does the receipt chain phone home?</strong>
+                100% self-hostable end to end with offline Ed25519 licensing—your SHA-256 audit chain and execution receipts never phone home.
+              </li>
+            </ul>
+          </div>
           <div id="pricing-alert" class="alert-box" hidden></div>
           <div id="campaign-banner" class="alert-box is-success" hidden></div>
           <div id="price-preview-panel" class="glass-panel mb-2" hidden></div>
