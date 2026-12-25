@@ -54,7 +54,6 @@ const {
   processWebhookEvent,
   processAdminRefund,
   requestRefund,
-  startDeveloperTrial,
   submitDirectUpiUtr,
   verifyDodoCheckout
 } = require("./src/billing");
@@ -494,14 +493,6 @@ function createApp(options = {}) {
         }
 
         // Unified Billing & Checkout
-        if (pathname === "/api/billing/start-trial" && request.method === "POST") {
-          const session = requireAuth(request, response);
-          if (!session) return;
-          const result = startDeveloperTrial(db, session.user, ip);
-          sendJson(response, result.status, result.error ? { error: result.error } : { subscription: result.subscription, trialEndsAt: result.trialEndsAt });
-          return;
-        }
-
         if (pathname === "/api/billing/checkout" && request.method === "POST") {
           const session = requireAuth(request, response);
           if (!session) return;
