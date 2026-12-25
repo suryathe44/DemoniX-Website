@@ -134,8 +134,28 @@
     try {
       const me = await api("/api/auth/me");
       if (!me.user) {
-        window.location.href = `/portal?next=/pricing`;
+        window.location.href = `/portal?next=${encodeURIComponent(`/pricing?plan=${plan.slug}`)}`;
         return;
+      }
+      if (plan.slug === "developer") {
+        const trialRes = await fetch("/api/billing/start-trial", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        });
+        const trialData = await trialRes.json().catch(() => ({}));
+        if (trialRes.ok) {
+          showAlert("pricing-alert", "7-day no-card Developer trial activated! Redirecting to Customer Portal...", "success");
+          setTimeout(() => { window.location.href = "/portal"; }, 900);
+          return;
+        }
+        if (trialData.code === "ALREADY_ACTIVE") {
+          showAlert("pricing-alert", "You already have an active or trialing subscription. Opening Customer Portal...", "info");
+          setTimeout(() => { window.location.href = "/portal"; }, 900);
+          return;
+        }
+        // If TRIAL_USED, fall through to normal paid checkout below.
       }
       const couponInput = document.getElementById("pricing-coupon");
       const couponCode = couponInput ? couponInput.value.trim() : "";

@@ -1366,6 +1366,85 @@ async function verifyDodoCheckout(db, user, { orderId = "" } = {}, ipAddress = "
   return res;
 }
 
+/**
+ * Activate a single-use 7-day no-card Developer trial for an authenticated user.
+ */
+function startDeveloperTrial(db, user, ipAddress = "") {
+  const existingActive = db.prepare(`
+    SELECT id, status FROM subscriptions
+    WHERE user_id = ? AND status IN ('active', 'trialing', 'grace_period')
+    LIMIT 1
+  `).get(user.id);
+  if (existingActive) {
+    return { error: "You already have an active or trialing subscription.", status: 409, code: "ALREADY_ACTIVE" };
+  }
+
+  const priorTrial = db.prepare(`
+    SELECT id FROM subscriptions
+    WHERE user_id = ? AND gateway_subscription_id LIKE 'trial_%'
+    LIMIT 1
+  `).get(user.id);
+  if (priorTrial) {
+    return { error: "Your 7-day free trial has already been used on this account.", status: 409, code: "TRIAL_USED" };
+  }
+
+  const plan = db.prepare("SELECT * FROM plans WHERE slug = 'developer'").get();
+  if (!plan) {
+    return { error: "Developer plan is currently unavailable.", status: 404 };
+  }
+
+  const subId = generateId("sub");
+  const trialGatewaySubId = `trial_${subId}`;
+  const ts = nowIso();
+  const periodEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    db.prepare(`
+      INSERT INTO subscriptions (
+        id, user_id, product_id, plan_id, billing_cycle, currency, delivery_model,
+        status, gateway, gateway_subscription_id, current_period_start, current_period_end,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'monthly', 'USD', 'hosted_saas', 'trialing', 'dodo', ?, ?, ?, ?, ?)
+    `).run(
+      subId,
+      user.id,
+      plan.product_id || "prod_archoncorex",
+      plan.id,
+      trialGatewaySubId,
+      ts,
+      periodEnd,
+      ts,
+      ts
+    );
+
+    recordSubscriptionEvent(db, {
+      subscriptionId: subId,
+      fromState: "none",
+      toState: "trialing",
+      reason: "7-day no-card Developer trial started"
+    });
+
+    const subscription = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subId);
+    syncEntitlement(db, subscription, plan);
+
+    db.exec("COMMIT;");
+    recordAudit(db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "subscription.trial_started",
+      targetType: "subscription",
+      targetId: subId,
+      metadata: { plan: plan.slug, trial_ends_at: periodEnd },
+      ipAddress
+    });
+    return { status: 201, subscription, trialEndsAt: periodEnd };
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+
 module.exports = {
   calculatePlanPrice,
   createCheckoutOrder,
@@ -1381,6 +1460,7 @@ module.exports = {
   changeSubscriptionPlan,
   requestRefund,
   processAdminRefund,
+  startDeveloperTrial,
   syncEntitlement,
   defaultAdapters
 };
