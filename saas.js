@@ -107,6 +107,16 @@
       if (plan.is_custom_pricing) {
         card.appendChild(el("a", { class: "site-button site-button-outline", href: "/enterprise", text: "Contact Sales" }));
       } else {
+        if (plan.slug === "developer") {
+          const trialBtn = el("button", {
+            type: "button",
+            class: "site-button site-button-accent",
+            text: "Start 7-Day Free Trial (No Card)"
+          });
+          trialBtn.style.marginBottom = "10px";
+          trialBtn.addEventListener("click", startFreeTrial);
+          card.appendChild(trialBtn);
+        }
         const btn = el("button", {
           type: "button",
           class: `site-button ${isFeatured ? "site-button-accent" : "site-button-outline"}`,
@@ -116,6 +126,25 @@
         card.appendChild(btn);
       }
       container.appendChild(card);
+    }
+  }
+
+  async function startFreeTrial() {
+    if (page === "archoncorex") {
+      window.location.href = "/pricing?trial=developer";
+      return;
+    }
+    try {
+      const me = await api("/api/auth/me");
+      if (!me.user) {
+        window.location.href = `/portal?next=${encodeURIComponent("/pricing?trial=developer")}`;
+        return;
+      }
+      await api("/api/billing/start-trial", { method: "POST", body: JSON.stringify({}) });
+      showAlert("pricing-alert", "7-day no-card Developer trial activated! Redirecting to Customer Portal...", "success");
+      setTimeout(() => { window.location.href = "/portal"; }, 900);
+    } catch (err) {
+      showAlert("pricing-alert", err.message, "error");
     }
   }
 
