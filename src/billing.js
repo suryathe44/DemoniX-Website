@@ -10,6 +10,8 @@ const { DirectUpiAdapter } = require("./payments/directUpiAdapter");
 const { selectPaymentProvider } = require("./payments/router");
 const { getBusinessInfo } = require("./invoices");
 const { sendAdminAlert, sendTransactionalEmail } = require("./notifications");
+const { ensureUserOrganization } = require("./orgs");
+const { issueSignedLicense } = require("./licensing");
 const { runPurchaseToDeliveryProvisioning } = require("./provisioning");
 const { syncToGoogleSheets } = require("./sheetsSync");
 
@@ -1397,18 +1399,20 @@ function startDeveloperTrial(db, user, ipAddress = "") {
   const trialGatewaySubId = `trial_${subId}`;
   const ts = nowIso();
   const periodEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const org = ensureUserOrganization(db, user);
 
   db.exec("BEGIN IMMEDIATE;");
   try {
     db.prepare(`
       INSERT INTO subscriptions (
-        id, user_id, product_id, plan_id, billing_cycle, currency, delivery_model,
+        id, user_id, organization_id, product_id, plan_id, billing_cycle, currency, delivery_model,
         status, gateway, gateway_subscription_id, current_period_start, current_period_end,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'monthly', 'USD', 'hosted_saas', 'trialing', 'dodo', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, 'monthly', 'USD', 'hybrid', 'trialing', 'dodo', ?, ?, ?, ?, ?)
     `).run(
       subId,
       user.id,
+      org.id,
       plan.product_id || "prod_archoncorex",
       plan.id,
       trialGatewaySubId,
@@ -1427,6 +1431,14 @@ function startDeveloperTrial(db, user, ipAddress = "") {
 
     const subscription = db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(subId);
     syncEntitlement(db, subscription, plan);
+    const trialLicense = issueSignedLicense(db, {
+      userId: user.id,
+      organizationId: org.id,
+      subscription,
+      plan,
+      deliveryModel: "self_hosted",
+      actorUserId: user.id
+    });
 
     db.exec("COMMIT;");
     recordAudit(db, {
@@ -1435,10 +1447,10 @@ function startDeveloperTrial(db, user, ipAddress = "") {
       action: "subscription.trial_started",
       targetType: "subscription",
       targetId: subId,
-      metadata: { plan: plan.slug, trial_ends_at: periodEnd },
+      metadata: { plan: plan.slug, trial_ends_at: periodEnd, license_id: trialLicense.license_key_id },
       ipAddress
     });
-    return { status: 201, subscription, trialEndsAt: periodEnd };
+    return { status: 201, subscription, trialEndsAt: periodEnd, license: trialLicense };
   } catch (err) {
     db.exec("ROLLBACK;");
     throw err;

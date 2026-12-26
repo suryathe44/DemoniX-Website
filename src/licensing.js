@@ -59,7 +59,9 @@ function issueSignedLicense(db, { userId, organizationId, subscription, plan, de
   const expiresAt = (subscription && subscription.current_period_end)
     ? subscription.current_period_end
     : new Date(Date.now() + 30 * 86400_000).toISOString();
-  const graceDays = Math.max(0, Number(process.env.GRACE_PERIOD_DAYS || 7));
+  const graceDays = (subscription && subscription.status === "trialing")
+    ? 0
+    : Math.max(0, Number(process.env.GRACE_PERIOD_DAYS || 7));
   const graceUntil = new Date(new Date(expiresAt).getTime() + graceDays * 86400_000).toISOString();
 
   const permittedFeatures = [

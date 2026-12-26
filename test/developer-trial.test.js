@@ -47,6 +47,14 @@ test("Developer 7-day no-card trial: activates trialing entitlement once and blo
     const cookie = extractCookie(reg);
     assert.ok(cookie);
 
+    // Before activating trial, portal package download MUST be blocked (403)
+    const preDl = await fetch(`${baseUrl}/api/downloads/request-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: "{}"
+    });
+    assert.equal(preDl.status, 403);
+
     const first = await fetch(`${baseUrl}/api/billing/start-trial`, {
       method: "POST",
       headers: {
@@ -67,6 +75,27 @@ test("Developer 7-day no-card trial: activates trialing entitlement once and blo
     assert.equal(dash.status, 200);
     const dashJson = await dash.json();
     assert.equal(dashJson.entitlement.status, "trialing");
+    assert.ok(dashJson.licenses.length >= 1);
+    assert.equal(dashJson.licenses[0].expires_at, dashJson.licenses[0].grace_until);
+
+    // After activating trial, portal package download succeeds and returns a zip
+    const dlTok = await fetch(`${baseUrl}/api/downloads/request-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: "{}"
+    });
+    assert.equal(dlTok.status, 201);
+    const dlTokJson = await dlTok.json();
+    assert.ok(dlTokJson.downloadUrl);
+
+    const pkgRes = await fetch(`${baseUrl}${dlTokJson.downloadUrl}`, {
+      headers: { Cookie: cookie }
+    });
+    assert.equal(pkgRes.status, 200);
+    assert.match(pkgRes.headers.get("content-type") || "", /zip/i);
+    const pkgBytes = new Uint8Array(await pkgRes.arrayBuffer());
+    assert.equal(pkgBytes[0], 0x50); // 'P'
+    assert.equal(pkgBytes[1], 0x4b); // 'K'
 
     const second = await fetch(`${baseUrl}/api/billing/start-trial`, {
       method: "POST",
